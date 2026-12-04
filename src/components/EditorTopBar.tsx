@@ -1,0 +1,263 @@
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Download,
+  FolderOpen,
+  LayoutGrid,
+  Loader2,
+  Moon,
+  Pencil,
+  Redo2,
+  Save,
+  Sun,
+  Undo2,
+} from 'lucide-react';
+import { EXPORT_RESOLUTION_PRESETS } from '../data/templates';
+import type { ExportFormat, ExportResolution, ViewMode } from '../types';
+
+interface EditorTopBarProps {
+  templateName: string;
+  projectName: string;
+  onRenameProject: (name: string) => void;
+  saveStatus: 'saved' | 'saving';
+  onManualSave: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  exportFormat: ExportFormat;
+  onChangeExportFormat: (format: ExportFormat) => void;
+  exportResolution: ExportResolution;
+  onChangeExportResolution: (resolution: ExportResolution) => void;
+  onDownload: () => void;
+  isDownloading: boolean;
+  downloadDone: boolean;
+  isDark: boolean;
+  onToggleTheme: () => void;
+  onNavigate: (view: ViewMode) => void;
+}
+
+export function EditorTopBar({
+  templateName,
+  projectName,
+  onRenameProject,
+  saveStatus,
+  onManualSave,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  exportFormat,
+  onChangeExportFormat,
+  exportResolution,
+  onChangeExportResolution,
+  onDownload,
+  isDownloading,
+  downloadDone,
+  isDark,
+  onToggleTheme,
+  onNavigate,
+}: EditorTopBarProps) {
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(projectName);
+
+  const commitName = () => {
+    setEditingName(false);
+    const trimmed = draftName.trim();
+    if (trimmed) onRenameProject(trimmed);
+    else setDraftName(projectName);
+  };
+
+  return (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-2.5 sm:gap-3 md:h-16 md:px-4 dark:border-[#1F2937] dark:bg-[#111827]">
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+        <button
+          type="button"
+          onClick={() => onNavigate('templates')}
+          title="টেমপ্লেট গ্যালারিতে ফিরুন"
+          aria-label="টেমপ্লেটে ফিরুন"
+          className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] transition-colors hover:bg-slate-100 sm:h-9 sm:w-9 dark:text-slate-100 dark:hover:bg-gray-800"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('home')}
+          title="Nishat Studio হোম"
+          className="hidden h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-gradient-to-br from-[#0F172A] to-[#1E293B] px-2 py-1 shadow-xs ring-1 ring-slate-700/50 sm:flex"
+        >
+          <img
+            src="/assets/brand-logo.png"
+            alt="Nishat Studio"
+            className="h-7 w-auto object-contain"
+          />
+        </button>
+
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            {editingName ? (
+              <input
+                type="text"
+                autoFocus
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                onBlur={commitName}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitName();
+                  if (e.key === 'Escape') {
+                    setDraftName(projectName);
+                    setEditingName(false);
+                  }
+                }}
+                className="h-7 w-36 rounded border border-[#4F46E5] bg-white px-2 text-xs font-semibold text-[#0F172A] focus:outline-none sm:w-48 dark:bg-[#0B0F19] dark:text-slate-100"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftName(projectName);
+                  setEditingName(true);
+                }}
+                title="প্রজেক্টের নাম বদলাতে ক্লিক করুন"
+                className="group inline-flex max-w-[110px] cursor-pointer items-center gap-1 truncate text-left text-[13.5px] font-bold text-[#0F172A] hover:text-[#4F46E5] sm:max-w-[180px] dark:text-slate-100 dark:hover:text-indigo-400"
+              >
+                <span className="truncate">{projectName}</span>
+                <Pencil className="h-3 w-3 shrink-0 text-[#64748B] opacity-60 group-hover:opacity-100" />
+              </button>
+            )}
+          </div>
+
+          <div className="hidden items-center gap-1.5 text-[11px] leading-tight text-[#64748B] sm:flex dark:text-slate-400">
+            <span className="max-w-[140px] truncate">{templateName}</span>
+            <span aria-hidden="true">·</span>
+            <span>{saveStatus === 'saving' ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষিত'}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="flex items-center gap-0.5 md:hidden">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label="আনডু"
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-gray-800"
+          >
+            <Undo2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label="রিডু"
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-gray-800"
+          >
+            <Redo2 className="h-4 w-4" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onManualSave}
+          title="সেভ করুন (Ctrl+S)"
+          aria-label="সেভ করুন"
+          className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[12.5px] font-medium text-[#0F172A] transition-colors hover:bg-slate-50 lg:inline-flex dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-200 dark:hover:bg-gray-800"
+        >
+          <Save className="h-3.5 w-3.5 text-[#64748B]" />
+          <span className="whitespace-nowrap">সেভ</span>
+        </button>
+
+        <div className="hidden items-center rounded-lg border border-[#E5E7EB] bg-[#F7F8FA] p-0.5 lg:inline-flex dark:border-[#1F2937] dark:bg-[#0B0F19]">
+          {EXPORT_RESOLUTION_PRESETS.map((res) => (
+            <button
+              key={res.id}
+              type="button"
+              onClick={() => onChangeExportResolution(res.id)}
+              className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                exportResolution === res.id
+                  ? 'bg-white text-[#4F46E5] shadow-2xs dark:bg-[#111827] dark:text-indigo-300'
+                  : 'text-[#64748B] hover:text-[#0F172A] dark:text-slate-400'
+              }`}
+            >
+              {res.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden items-center rounded-lg border border-[#E5E7EB] bg-[#F7F8FA] p-0.5 xl:inline-flex dark:border-[#1F2937] dark:bg-[#0B0F19]">
+          {(['png', 'jpeg'] as ExportFormat[]).map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              onClick={() => onChangeExportFormat(fmt)}
+              className={`cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-semibold uppercase transition-colors ${
+                exportFormat === fmt
+                  ? 'bg-white text-[#0F172A] shadow-2xs dark:bg-[#111827] dark:text-white'
+                  : 'text-[#64748B] hover:text-[#0F172A] dark:text-slate-400'
+              }`}
+            >
+              {fmt === 'png' ? 'PNG' : 'JPG'}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('my-work')}
+          title="আমার কাজ"
+          className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[13px] font-medium text-[#0F172A] transition-colors hover:bg-slate-50 whitespace-nowrap sm:h-9 dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-100 dark:hover:bg-gray-800"
+        >
+          <FolderOpen className="h-4 w-4 text-[#64748B] dark:text-slate-400" />
+          <span className="hidden sm:inline">আমার কাজ</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('templates')}
+          title="সব টেমপ্লেট দেখুন"
+          className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[13px] font-medium text-[#0F172A] transition-colors hover:bg-slate-50 whitespace-nowrap md:inline-flex dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-100 dark:hover:bg-gray-800"
+        >
+          <LayoutGrid className="h-4 w-4 text-[#64748B] dark:text-slate-400" />
+          <span>টেমপ্লেট</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={isDark ? 'লাইট মোড' : 'ডার্ক মোড'}
+          aria-label={isDark ? 'লাইট মোড চালু করুন' : 'ডার্ক মোড চালু করুন'}
+          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-[#475569] transition-colors hover:bg-slate-50 hover:text-[#0F172A] sm:h-9 sm:w-9 dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-300 dark:hover:bg-gray-800 dark:hover:text-white"
+        >
+          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={onDownload}
+          disabled={isDownloading}
+          className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#4F46E5] px-3 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-[#4338CA] disabled:cursor-wait disabled:opacity-80 whitespace-nowrap sm:h-9 sm:px-3.5"
+        >
+          {isDownloading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span className="hidden sm:inline">তৈরি হচ্ছে...</span>
+            </>
+          ) : downloadDone ? (
+            <>
+              <Check className="h-4 w-4 stroke-[2.5]" />
+              <span>সেভ</span>
+            </>
+          ) : (
+            <>
+              <Download className="h-4 w-4" />
+              <span className="hidden sm:inline">ডাউনলোড</span>
+            </>
+          )}
+        </button>
+      </div>
+    </header>
+  );
+}

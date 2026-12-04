@@ -1,0 +1,2667 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import {
+  ClipboardPaste,
+  Hand,
+  PenTool,
+  Redo2,
+  RotateCcw,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { EditorSidebar } from './components/EditorSidebar';
+import { EditorTopBar } from './components/EditorTopBar';
+import { InspectorPanel, type InspectorPanelProps } from './components/InspectorPanel';
+import { PhotoCropModal } from './components/PhotoCropModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { WelcomeModal } from './components/WelcomeModal';
+import {
+  BASE_LAYER_ORDER,
+  BUILTIN_FONTS,
+  DEFAULT_PHOTO_SRC,
+  buildQuoteSettings,
+  createDefaultProjects,
+  createSnapshotFromTemplate,
+  getExportDimensions,
+  getTemplateById,
+  toBengaliNumber,
+} from './data/templates';
+import { HomePage } from './pages/HomePage';
+import { LearnPage } from './pages/LearnPage';
+import { MyWorkPage } from './pages/MyWorkPage';
+import { TemplatesPage } from './pages/TemplatesPage';
+import type {
+  CardSnapshot,
+  CardTemplate,
+  CustomTextItem,
+  DecorShapeItem,
+  DecorShapeType,
+  EditorTab,
+  ExportFormat,
+  ExportResolution,
+  ExtraImageItem,
+  FontPreset,
+  LayerId,
+  RectBox,
+  RenderResult,
+  SavedProject,
+  SnapState,
+  ViewMode,
+} from './types';
+import {
+  exportCanvasToBlob,
+  renderCardToContext,
+  resolveLayerOrder,
+  triggerAndroidSafeDownload,
+  waitForImageReady,
+} from './utils/canvasRenderer';
+
+const STORAGE_PROJECTS_KEY = 'nishat-studio-projects-v1';
+const STORAGE_ACTIVE_KEY = 'nishat-studio-active-project-v1';
+const LEGACY_PROJECTS_KEY = 'mxb-photocard-projects-v2';
+const LEGACY_ACTIVE_KEY = 'mxb-photocard-active-project-v2';
+const THEME_KEY = 'nishat-studio-theme';
+
+const SHAPE_LABELS: Record<DecorShapeType, string> = {
+  circle: 'বৃত্ত',
+  rect: 'আয়তক্ষেত্র',
+  pill: 'পিল ব্যাজ',
+  star: 'তারকা',
+  ring: 'রিং',
+  diamond: 'ডায়মন্ড',
+  line: 'ডিভাইডার লাইন',
+};
+
+const TAB_TITLES: Record<EditorTab, string> = {
+  text: 'টেক্সট ও বক্তার তথ্য',
+  layers: 'লেয়ার ম্যানেজার',
+  style: 'ফন্ট, স্টাইল, শেপ ও রং',
+  photo: 'পোর্ট্রেট ছবি, ক্রপ ও রোটেশন',
+  logo: 'লোগো ও ব্র্যান্ড',
+  template: 'টেমপ্লেট বদলান',
+  export: 'ডাউনলোড ও এক্সপোর্ট',
+};
+
+function sanitizeWebsiteUrl(url: string | undefined, fallback: string): string {
+  if (!url) return fallback;
+  return url
+    .replace(/mxbnews\.com/gi, 'nishatstudio.com')
+    .replace(/mxbportal\.com/gi, 'nishatstudio.com')
+    .replace(/nbrnews\.com/gi, 'nishatstudio.com')
+    .replace(/nbrportal\.com/gi, 'nishatstudio.com')
+    .replace(/@mxbphotocard/gi, '@nishatstudio')
+    .replace(/@nbrphotocard/gi, '@nishatstudio');
+}
+
+function sanitizeProjectName(name: string | undefined, fallback: string): string {
+  if (!name) return fallback;
+  return name
+    .replace(/হালফটোন আর্ক উক্তি/g, 'Nishat উক্তি')
+    .replace(/NBR উক্তি/g, 'Nishat উক্তি')
+    .replace(/NBR ফটোকার্ড/g, 'Nishat Studio');
+}
+
+function sanitizePhotoSrc(src: string | undefined): string {
+  if (
+    !src ||
+    src.includes('Noman_Hossain') ||
+    src.includes('/assets/aistudio/') ||
+    src === '/assets/default-portrait.jpg'
+  ) {
+    return DEFAULT_PHOTO_SRC;
+  }
+  return src;
+}
+
+function normalizeSnapshot(raw: Partial<CardSnapshot> | undefined): CardSnapshot {
+  const isLegacyArc = raw?.templateId === 'quote-arc-halftone';
+  const tpl = getTemplateById(!raw?.templateId || isLegacyArc ? 'quote-corporate-overlap' : raw.templateId);
+  const base = createSnapshotFromTemplate(tpl);
+
+  if (!raw || isLegacyArc) {
+    return {
+      ...base,
+      photoSrc: sanitizePhotoSrc(raw?.photoSrc),
+    };
+  }
+
+  return {
+    ...base,
+    ...raw,
+    templateId: tpl.id,
+    projectName: sanitizeProjectName(raw.projectName, base.projectName),
+    websiteUrl: sanitizeWebsiteUrl(raw.websiteUrl, base.websiteUrl),
+    palette: { ...base.palette, ...(raw.palette || {}) },
+    quoteSettings: { ...base.quoteSettings, ...(raw.quoteSettings || {}) },
+    subheading: { ...base.subheading, ...(raw.subheading || {}) },
+    logoSettings: { ...base.logoSettings, ...(raw.logoSettings || {}) },
+    photoSrc: sanitizePhotoSrc(raw.photoSrc),
+    photoRotation: typeof raw.photoRotation === 'number' ? raw.photoRotation : 0,
+    photoCrop: raw.photoCrop ?? null,
+    templatePhotoTransforms:
+      raw.templatePhotoTransforms && typeof raw.templatePhotoTransforms === 'object'
+        ? raw.templatePhotoTransforms
+        : {},
+    decorShapes: Array.isArray(raw.decorShapes) ? raw.decorShapes : [],
+    customTexts: Array.isArray(raw.customTexts) ? raw.customTexts : [],
+    extraImages: Array.isArray(raw.extraImages) ? raw.extraImages : [],
+  };
+}
+
+function loadSavedProjects(): SavedProject[] {
+  try {
+    const rawJson = localStorage.getItem(STORAGE_PROJECTS_KEY) ?? localStorage.getItem(LEGACY_PROJECTS_KEY);
+    if (!rawJson) return createDefaultProjects();
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultProjects();
+    return parsed.map((proj: SavedProject) => {
+      const snap = normalizeSnapshot(proj.snapshot);
+      return {
+        ...proj,
+        templateId: snap.templateId,
+        name: sanitizeProjectName(proj.name, snap.projectName),
+        snapshot: snap,
+      };
+    });
+  } catch {
+    return createDefaultProjects();
+  }
+}
+
+function loadInitialActiveId(projects: SavedProject[]): string {
+  try {
+    const saved =
+      localStorage.getItem(STORAGE_ACTIVE_KEY) ?? localStorage.getItem(LEGACY_ACTIVE_KEY);
+    if (saved && projects.some((p) => p.id === saved)) return saved;
+  } catch {
+    // ignore storage read failure
+  }
+  return projects[0]?.id ?? 'bd9e0e2a-0814-45f4-98b2-8eab95921324';
+}
+
+function hitTestBox(x: number, y: number, box: RectBox | null | undefined): boolean {
+  if (!box) return false;
+  return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+}
+
+export default function App() {
+  const [initialStore] = useState(() => {
+    const list = loadSavedProjects();
+    const activeId = loadInitialActiveId(list);
+    const found = list.find((p) => p.id === activeId) ?? list[0];
+    return { list, activeId, snapshot: found.snapshot };
+  });
+  const [projects, setProjects] = useState<SavedProject[]>(initialStore.list);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialStore.activeId);
+  const [snapshot, setSnapshot] = useState<CardSnapshot>(initialStore.snapshot);
+
+  const [currentView, setCurrentView] = useState<ViewMode>('home');
+  const [customFonts, setCustomFonts] = useState<FontPreset[]>([]);
+  const [fontRefreshTick, setFontRefreshTick] = useState(0);
+  const [undoStack, setUndoStack] = useState<CardSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<CardSnapshot[]>([]);
+  const [activeTab, setActiveTab] = useState<EditorTab>('text');
+  const [mobileActiveTab, setMobileActiveTab] = useState<EditorTab | null>(null);
+  const [selectedLayerId, setSelectedLayerId] = useState<LayerId>('headline');
+  const [outlineLayerId, setOutlineLayerId] = useState<LayerId | null>(null);
+  const [activeCustomTextId, setActiveCustomTextId] = useState<string | null>(null);
+  const [activeExtraImageId, setActiveExtraImageId] = useState<string | null>(null);
+  const [activeDecorShapeId, setActiveDecorShapeId] = useState<string | null>(null);
+
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('png');
+  const [exportResolution, setExportResolution] = useState<ExportResolution>('hd');
+  const [exportQuality, setExportQuality] = useState(95);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadDone, setDownloadDone] = useState(false);
+  const [copyDone, setCopyDone] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+
+  const [stageZoomMode, setStageZoomMode] = useState<'fit' | 'custom'>('fit');
+  const [stageZoomPercent, setStageZoomPercent] = useState(100);
+  const [stagePanX, setStagePanX] = useState(0);
+  const [stagePanY, setStagePanY] = useState(0);
+  const [panToolActive, setPanToolActive] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [isStageDragging, setIsStageDragging] = useState(false);
+  const [pencilMode, setPencilMode] = useState(false);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [cropModalOpen, setCropModalOpen] = useState(false);
+  const [welcomeOpen, setWelcomeOpen] = useState(true);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  const [defaultPhotoImg, setDefaultPhotoImg] = useState<HTMLImageElement | null>(null);
+  const [activePhotoImg, setActivePhotoImg] = useState<HTMLImageElement | null>(null);
+  const [logoImg, setLogoImg] = useState<HTMLImageElement | null>(null);
+  const [extraImageEls, setExtraImageEls] = useState<Record<string, HTMLImageElement>>({});
+  const [snapState, setSnapState] = useState<SnapState>({
+    isDragging: false,
+    snappedX: false,
+    snappedY: false,
+  });
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageContainerRef = useRef<HTMLElement | null>(null);
+  const renderResultRef = useRef<RenderResult | null>(null);
+  const outlineTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const dragEnterCounterRef = useRef(0);
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const extraImageInputRef = useRef<HTMLInputElement | null>(null);
+  const fontInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activePointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
+  const gestureHistoryCommittedRef = useRef(false);
+  const wheelHistoryTimerRef = useRef<number | null>(null);
+  const loadedExtraImageUrlsRef = useRef<Record<string, string>>({});
+  const hasMountedAutoSaveRef = useRef(false);
+
+  const dragElementRef = useRef<{
+    mode:
+      | 'none'
+      | 'headline'
+      | 'subheading'
+      | 'photo'
+      | 'photo-scale'
+      | 'photo-pinch'
+      | 'logo'
+      | 'custom-text'
+      | 'extra-image'
+      | 'decor-shape';
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    initOffsetX: number;
+    initOffsetY: number;
+    initPanX: number;
+    initPanY: number;
+    initZoom: number;
+    initDist: number;
+    initMidX: number;
+    initMidY: number;
+    centerClientX: number;
+    centerClientY: number;
+    initLogoX: number;
+    initLogoY: number;
+    targetId?: string;
+    initNormX: number;
+    initNormY: number;
+  }>({
+    mode: 'none',
+    moved: false,
+    startClientX: 0,
+    startClientY: 0,
+    initOffsetX: 0,
+    initOffsetY: 0,
+    initPanX: 0,
+    initPanY: 0,
+    initZoom: 1,
+    initDist: 100,
+    initMidX: 0,
+    initMidY: 0,
+    centerClientX: 0,
+    centerClientY: 0,
+    initLogoX: 0,
+    initLogoY: 0,
+    initNormX: 0.5,
+    initNormY: 0.5,
+  });
+
+  const stagePanRef = useRef({
+    active: false,
+    startX: 0,
+    startY: 0,
+    initPanX: 0,
+    initPanY: 0,
+  });
+
+  const activeTemplate = useMemo(() => getTemplateById(snapshot.templateId), [snapshot.templateId]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2400);
+  }, []);
+
+  const flashOutline = useCallback((layerId: LayerId) => {
+    setOutlineLayerId(layerId);
+    if (outlineTimerRef.current) window.clearTimeout(outlineTimerRef.current);
+    outlineTimerRef.current = window.setTimeout(() => setOutlineLayerId(null), 1100);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) root.classList.add('dark');
+    else root.classList.remove('dark');
+    try {
+      localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [isDark]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.fonts) {
+      document.fonts.ready.then(() => setFontRefreshTick((n) => n + 1));
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setDefaultPhotoImg(img);
+    };
+    img.src = DEFAULT_PHOTO_SRC;
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!snapshot.photoSrc || snapshot.photoDeleted) {
+      setActivePhotoImg((prev) => (prev === null ? prev : null));
+      return;
+    }
+    if (snapshot.photoSrc === DEFAULT_PHOTO_SRC && defaultPhotoImg) {
+      setActivePhotoImg((prev) => (prev === defaultPhotoImg ? prev : defaultPhotoImg));
+      return;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setActivePhotoImg(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) {
+        setActivePhotoImg((prev) => (prev === defaultPhotoImg ? prev : defaultPhotoImg));
+      }
+    };
+    img.src = snapshot.photoSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot.photoSrc, snapshot.photoDeleted, defaultPhotoImg]);
+
+  useEffect(() => {
+    if (!snapshot.logoSettings.dataUrl) {
+      setLogoImg((prev) => (prev === null ? prev : null));
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setLogoImg(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setLogoImg((prev) => (prev === null ? prev : null));
+    };
+    img.src = snapshot.logoSettings.dataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot.logoSettings.dataUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const validIds = new Set(snapshot.extraImages.map((img) => img.id));
+
+    for (const id of Object.keys(loadedExtraImageUrlsRef.current)) {
+      if (!validIds.has(id)) {
+        delete loadedExtraImageUrlsRef.current[id];
+      }
+    }
+
+    setExtraImageEls((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of Object.keys(next)) {
+        if (!validIds.has(id)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    for (const item of snapshot.extraImages) {
+      if (loadedExtraImageUrlsRef.current[item.id] === item.dataUrl) continue;
+      loadedExtraImageUrlsRef.current[item.id] = item.dataUrl;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (!cancelled && loadedExtraImageUrlsRef.current[item.id] === item.dataUrl) {
+          setExtraImageEls((prev) => ({ ...prev, [item.id]: img }));
+        }
+      };
+      img.onerror = () => {
+        if (loadedExtraImageUrlsRef.current[item.id] === item.dataUrl) {
+          delete loadedExtraImageUrlsRef.current[item.id];
+        }
+      };
+      img.src = item.dataUrl;
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot.extraImages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(projects));
+      localStorage.setItem(STORAGE_ACTIVE_KEY, activeProjectId);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [projects, activeProjectId]);
+
+  useEffect(() => {
+    if (!hasMountedAutoSaveRef.current) {
+      hasMountedAutoSaveRef.current = true;
+      return;
+    }
+    setSaveStatus((prev) => (prev === 'saving' ? prev : 'saving'));
+    const timer = window.setTimeout(() => {
+      setProjects((prev) => {
+        const idx = prev.findIndex((p) => p.id === activeProjectId);
+        if (idx === -1) return prev;
+        const current = prev[idx];
+        if (
+          current.snapshot === snapshot &&
+          current.name === snapshot.projectName &&
+          current.templateId === snapshot.templateId
+        ) {
+          return prev;
+        }
+        const updated: SavedProject = {
+          ...current,
+          name: snapshot.projectName,
+          templateId: snapshot.templateId,
+          updatedAt: Date.now(),
+          snapshot,
+        };
+        const next = [...prev];
+        next[idx] = updated;
+        return next;
+      });
+      setSaveStatus((prev) => (prev === 'saved' ? prev : 'saved'));
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [snapshot, activeProjectId]);
+
+  const allFonts = useMemo(() => [...BUILTIN_FONTS, ...customFonts], [customFonts]);
+  const activeFont = useMemo(
+    () => allFonts.find((f) => f.id === snapshot.fontId) ?? BUILTIN_FONTS[0],
+    [allFonts, snapshot.fontId],
+  );
+  const resolvedLayerOrder = useMemo(
+    () =>
+      resolveLayerOrder(
+        snapshot.layerOrder,
+        snapshot.customTexts,
+        snapshot.extraImages,
+        snapshot.decorShapes,
+      ),
+    [snapshot.layerOrder, snapshot.customTexts, snapshot.extraImages, snapshot.decorShapes],
+  );
+
+  const commitHistory = useCallback(() => {
+    setUndoStack((prev) => [...prev.slice(-39), snapshot]);
+    setRedoStack([]);
+  }, [snapshot]);
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((r) => [snapshot, ...r.slice(0, 39)]);
+    setSnapshot(previous);
+  }, [undoStack, snapshot]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[0];
+    setRedoStack((prev) => prev.slice(1));
+    setUndoStack((u) => [...u.slice(-39), snapshot]);
+    setSnapshot(next);
+  }, [redoStack, snapshot]);
+
+  const handleManualSave = useCallback(() => {
+    setProjects((prev) => {
+      const idx = prev.findIndex((p) => p.id === activeProjectId);
+      if (idx === -1) return prev;
+      const next = [...prev];
+      next[idx] = {
+        ...prev[idx],
+        name: snapshot.projectName,
+        templateId: snapshot.templateId,
+        updatedAt: Date.now(),
+        snapshot,
+      };
+      try {
+        localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setSaveStatus('saved');
+    showToast('সংরক্ষণ করা হয়েছে ✓');
+  }, [snapshot, activeProjectId, showToast]);
+
+  const handleOpenProject = useCallback(
+    (id: string) => {
+      const found = projects.find((p) => p.id === id);
+      if (!found) return;
+      setActiveProjectId(found.id);
+      setSnapshot(normalizeSnapshot(found.snapshot));
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedLayerId('headline');
+      setActiveCustomTextId(null);
+      setActiveExtraImageId(null);
+      setActiveDecorShapeId(null);
+      setStageZoomMode('fit');
+      setStageZoomPercent(100);
+      setStagePanX(0);
+      setStagePanY(0);
+      setCurrentView('editor');
+    },
+    [projects],
+  );
+
+  const handleUseTemplate = useCallback(
+    (tpl: CardTemplate) => {
+      // Preserve only the user's custom uploaded photo file when opening a template;
+      // always start each template with centered default photo framing so moving a photo in one template never shifts others.
+      const preservePhoto =
+        snapshot.photoSrc && snapshot.photoSrc !== DEFAULT_PHOTO_SRC && !snapshot.photoDeleted;
+      const newSnap = createSnapshotFromTemplate(
+        tpl,
+        preservePhoto
+          ? {
+              photoSrc: snapshot.photoSrc,
+              photoOriginalSrc: snapshot.photoOriginalSrc,
+            }
+          : undefined,
+      );
+
+      if (projects.length >= 50) {
+        setSnapshot(newSnap);
+        setUndoStack([]);
+        setRedoStack([]);
+        setCurrentView('editor');
+        showToast('৫০টি প্রজেক্ট পূর্ণ — বর্তমান এডিটরে টেমপ্লেট খোলা হয়েছে');
+        return;
+      }
+
+      const newId = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const now = Date.now();
+      const newProj: SavedProject = {
+        id: newId,
+        name: tpl.name,
+        templateId: tpl.id,
+        createdAt: now,
+        updatedAt: now,
+        snapshot: newSnap,
+      };
+      setProjects((prev) => [newProj, ...prev]);
+      setActiveProjectId(newId);
+      setSnapshot(newSnap);
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedLayerId('headline');
+      setActiveCustomTextId(null);
+      setActiveExtraImageId(null);
+      setActiveDecorShapeId(null);
+      setStageZoomMode('fit');
+      setStageZoomPercent(100);
+      setStagePanX(0);
+      setStagePanY(0);
+      setCurrentView('editor');
+    },
+    [projects.length, snapshot.photoSrc, snapshot.photoOriginalSrc, snapshot.photoDeleted, showToast],
+  );
+
+  const handleSwitchTemplateInEditor = useCallback(
+    (tpl: CardTemplate) => {
+      if (tpl.id === snapshot.templateId) return;
+      commitHistory();
+      const prevTpl = getTemplateById(snapshot.templateId);
+      const nextQuote = buildQuoteSettings(tpl);
+      const keepHeadline =
+        snapshot.headline.trim() !== prevTpl.defaultHeadline.trim() && snapshot.headline.trim().length > 0;
+      const nextHeadline = keepHeadline ? snapshot.headline : tpl.defaultHeadline;
+      const hiText = tpl.defaultHighlightText;
+      const hiStart = hiText ? nextHeadline.indexOf(hiText) : -1;
+
+      const keepKicker =
+        snapshot.kickerText.trim() !== prevTpl.kickerText.trim() && snapshot.kickerText.trim().length > 0;
+      const nextKicker = keepKicker ? snapshot.kickerText : tpl.kickerText;
+      const keepFooterCta =
+        snapshot.footerCtaText.trim() !== prevTpl.footerCtaText.trim() && snapshot.footerCtaText.trim().length > 0;
+      const nextFooterCta = keepFooterCta ? snapshot.footerCtaText : tpl.footerCtaText;
+
+      setSnapshot((prev) => {
+        const nextTransforms = {
+          ...(prev.templatePhotoTransforms || {}),
+          [prev.templateId]: {
+            photoZoom: prev.photoZoom,
+            photoPanX: prev.photoPanX,
+            photoPanY: prev.photoPanY,
+            photoRotation: prev.photoRotation,
+            photoCrop: prev.photoCrop,
+          },
+        };
+        const restoredTransform = nextTransforms[tpl.id] ?? {
+          photoZoom: 1,
+          photoPanX: 0,
+          photoPanY: 0,
+          photoRotation: 0,
+          photoCrop: null,
+        };
+
+        return {
+          ...prev,
+          templateId: tpl.id,
+          projectName: prev.projectName === prevTpl.name ? tpl.name : prev.projectName,
+          headline: nextHeadline,
+          highlights: !keepHeadline
+            ? hiText && hiStart >= 0
+              ? [{ id: `hi-${tpl.id}`, start: hiStart, end: hiStart + hiText.length, text: hiText }]
+              : []
+            : prev.highlights,
+          lineMode: 'auto',
+          fontId: tpl.defaultFontId || prev.fontId,
+          fontSizePercent: 100,
+          lineGapPercent: 92,
+          textOffsetX: 0,
+          textOffsetY: 0,
+          textColor: tpl.defaultTextColor,
+          highlightColor: tpl.defaultHighlightColor,
+          headlineAlign: tpl.headlineAlign,
+          kickerText: nextKicker,
+          footerCtaText: nextFooterCta,
+          websiteUrl: tpl.websiteUrl || prev.websiteUrl,
+          palette: { ...tpl.palette },
+          quoteSettings: {
+            ...nextQuote,
+            badgeText: nextKicker,
+            authorName: prev.quoteSettings.authorName || nextQuote.authorName,
+            authorTitle: prev.quoteSettings.authorTitle || nextQuote.authorTitle,
+            photoStyle: prev.quoteSettings.photoStyle,
+            photoRimColor: prev.quoteSettings.photoRimColor,
+          },
+          subheading: { ...prev.subheading, color: tpl.defaultTextColor },
+          // Keep user's selected photo file, but isolate position/zoom/crop per template:
+          photoSrc: prev.photoSrc || DEFAULT_PHOTO_SRC,
+          photoOriginalSrc: prev.photoOriginalSrc,
+          photoDeleted: prev.photoDeleted,
+          photoZoom: restoredTransform.photoZoom,
+          photoPanX: restoredTransform.photoPanX,
+          photoPanY: restoredTransform.photoPanY,
+          photoRotation: restoredTransform.photoRotation,
+          photoCrop: restoredTransform.photoCrop,
+          templatePhotoTransforms: nextTransforms,
+        };
+      });
+      showToast(`“${tpl.name}” টেমপ্লেট চালু হয়েছে ✓`);
+    },
+    [snapshot.templateId, snapshot.headline, commitHistory, showToast],
+  );
+
+  const handleRenameProject = useCallback(
+    (id: string, name: string) => {
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === id ? { ...p, name, updatedAt: Date.now(), snapshot: { ...p.snapshot, projectName: name } } : p,
+        ),
+      );
+      if (id === activeProjectId) {
+        setSnapshot((prev) => ({ ...prev, projectName: name }));
+      }
+    },
+    [activeProjectId],
+  );
+
+  const handleDuplicateProject = useCallback(
+    (id: string) => {
+      if (projects.length >= 50) return;
+      const source = projects.find((p) => p.id === id);
+      if (!source) return;
+      const now = Date.now();
+      const copyName = `${source.name} (কপি)`;
+      const copy: SavedProject = {
+        ...source,
+        id: `proj-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name: copyName,
+        createdAt: now,
+        updatedAt: now,
+        snapshot: { ...source.snapshot, projectName: copyName },
+      };
+      setProjects((prev) => [copy, ...prev]);
+    },
+    [projects],
+  );
+
+  const handleDeleteProject = useCallback(
+    (id: string) => {
+      const remaining = projects.filter((p) => p.id !== id);
+      if (id === activeProjectId) {
+        if (remaining.length > 0) {
+          setProjects(remaining);
+          setActiveProjectId(remaining[0].id);
+          setSnapshot(normalizeSnapshot(remaining[0].snapshot));
+        } else {
+          const fallback = createDefaultProjects()[0];
+          setProjects([fallback]);
+          setActiveProjectId(fallback.id);
+          setSnapshot(fallback.snapshot);
+        }
+      } else {
+        setProjects(remaining);
+      }
+    },
+    [projects, activeProjectId],
+  );
+
+  // Render live canvas preview
+  useEffect(() => {
+    if (currentView !== 'editor') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    renderResultRef.current = renderCardToContext({
+      ctx,
+      template: activeTemplate,
+      palette: snapshot.palette,
+      websiteUrl: snapshot.websiteUrl,
+      dateText: snapshot.dateText,
+      kickerText: snapshot.kickerText,
+      footerCtaText: snapshot.footerCtaText,
+      photoImg: activePhotoImg,
+      logoImg,
+      headline: snapshot.headline,
+      highlights: snapshot.highlights,
+      lineMode: snapshot.lineMode,
+      fontSizePercent: snapshot.fontSizePercent,
+      lineGapPercent: snapshot.lineGapPercent,
+      font: activeFont,
+      allFonts,
+      textOffsetX: snapshot.textOffsetX,
+      textOffsetY: snapshot.textOffsetY,
+      textShadow: snapshot.textShadow,
+      textColor: snapshot.textColor,
+      highlightColor: snapshot.highlightColor,
+      headlineAlign: snapshot.headlineAlign,
+      photoZoom: snapshot.photoZoom,
+      photoPanX: snapshot.photoPanX,
+      photoPanY: snapshot.photoPanY,
+      photoRotation: snapshot.photoRotation,
+      photoCrop: snapshot.photoCrop,
+      photoDeleted: snapshot.photoDeleted,
+      quoteSettings: snapshot.quoteSettings,
+      subheading: snapshot.subheading,
+      logoSettings: snapshot.logoSettings,
+      customTexts: snapshot.customTexts,
+      activeCustomTextId,
+      extraImages: snapshot.extraImages,
+      extraImageEls,
+      activeExtraImageId,
+      decorShapes: snapshot.decorShapes,
+      activeDecorShapeId,
+      layerOrder: resolvedLayerOrder,
+      layerVisibility: snapshot.layerVisibility,
+      layerOpacity: snapshot.layerOpacity,
+      isExport: false,
+      snapState,
+      outlineLayerId,
+      selectedLayerId,
+    });
+  }, [
+    currentView,
+    activeTemplate,
+    snapshot,
+    activePhotoImg,
+    logoImg,
+    extraImageEls,
+    activeFont,
+    allFonts,
+    resolvedLayerOrder,
+    activeCustomTextId,
+    activeExtraImageId,
+    activeDecorShapeId,
+    snapState,
+    outlineLayerId,
+    selectedLayerId,
+    fontRefreshTick,
+  ]);
+
+  const buildExportCanvas = useCallback(
+    async (targetFormat: ExportFormat = exportFormat): Promise<HTMLCanvasElement | null> => {
+      if (typeof document !== 'undefined' && document.fonts) {
+        try {
+          await document.fonts.ready;
+        } catch {
+          // ignore font wait errors
+        }
+      }
+
+      await Promise.all([
+        waitForImageReady(activePhotoImg),
+        waitForImageReady(logoImg),
+        ...Object.values(extraImageEls).map((el) => waitForImageReady(el)),
+      ]);
+
+      const dims = getExportDimensions(
+        activeTemplate.canvasWidth,
+        activeTemplate.canvasHeight,
+        exportResolution,
+      );
+
+      const canvas = document.createElement('canvas');
+      canvas.width = dims.width;
+      canvas.height = dims.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.save();
+      ctx.scale(dims.width / activeTemplate.canvasWidth, dims.height / activeTemplate.canvasHeight);
+
+      renderCardToContext({
+        ctx,
+        template: activeTemplate,
+        palette: snapshot.palette,
+        websiteUrl: snapshot.websiteUrl,
+        dateText: snapshot.dateText,
+        kickerText: snapshot.kickerText,
+        footerCtaText: snapshot.footerCtaText,
+        photoImg: activePhotoImg,
+        logoImg,
+        headline: snapshot.headline,
+        highlights: snapshot.highlights,
+        lineMode: snapshot.lineMode,
+        fontSizePercent: snapshot.fontSizePercent,
+        lineGapPercent: snapshot.lineGapPercent,
+        font: activeFont,
+        allFonts,
+        textOffsetX: snapshot.textOffsetX,
+        textOffsetY: snapshot.textOffsetY,
+        textShadow: snapshot.textShadow,
+        textColor: snapshot.textColor,
+        highlightColor: snapshot.highlightColor,
+        headlineAlign: snapshot.headlineAlign,
+        photoZoom: snapshot.photoZoom,
+        photoPanX: snapshot.photoPanX,
+        photoPanY: snapshot.photoPanY,
+        photoRotation: snapshot.photoRotation,
+        photoCrop: snapshot.photoCrop,
+        photoDeleted: snapshot.photoDeleted,
+        quoteSettings: snapshot.quoteSettings,
+        subheading: snapshot.subheading,
+        logoSettings: snapshot.logoSettings,
+        customTexts: snapshot.customTexts,
+        activeCustomTextId: null,
+        extraImages: snapshot.extraImages,
+        extraImageEls,
+        activeExtraImageId: null,
+        decorShapes: snapshot.decorShapes,
+        activeDecorShapeId: null,
+        layerOrder: resolvedLayerOrder,
+        layerVisibility: snapshot.layerVisibility,
+        layerOpacity: snapshot.layerOpacity,
+        isExport: true,
+      });
+
+      if (targetFormat === 'jpeg') {
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, activeTemplate.canvasWidth, activeTemplate.canvasHeight);
+      }
+
+      ctx.restore();
+      return canvas;
+    },
+    [
+      activeTemplate,
+      snapshot,
+      activePhotoImg,
+      logoImg,
+      extraImageEls,
+      activeFont,
+      allFonts,
+      resolvedLayerOrder,
+      exportResolution,
+      exportFormat,
+    ],
+  );
+
+  const handleDownload = useCallback(async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const canvas = await buildExportCanvas(exportFormat);
+      if (!canvas) {
+        showToast('ডাউনলোড প্রস্তুত করা যায়নি');
+        return;
+      }
+      const mimeType = exportFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+      const ext = exportFormat === 'jpeg' ? 'jpg' : 'png';
+      const quality = Math.max(0.6, Math.min(1, exportQuality / 100));
+      const safeName =
+        snapshot.projectName
+          .trim()
+          .replace(/[\\/:*?"<>|]+/g, '-')
+          .replace(/\s+/g, '-') || 'nishat-studio-card';
+      const filename = `${safeName}-${exportResolution}-${Date.now()}.${ext}`;
+      const blob = await exportCanvasToBlob(canvas, mimeType, quality);
+      triggerAndroidSafeDownload(blob, filename);
+      setDownloadDone(true);
+      showToast(`${exportResolution.toUpperCase()} ${ext.toUpperCase()} ডাউনলোড হয়েছে ✓`);
+      window.setTimeout(() => setDownloadDone(false), 2200);
+    } catch {
+      showToast('ডাউনলোড ব্যর্থ হয়েছে, আবার চেষ্টা করুন');
+    } finally {
+      setIsDownloading(false);
+    }
+  }, [isDownloading, buildExportCanvas, exportFormat, exportResolution, exportQuality, snapshot.projectName, showToast]);
+
+  const handleCopyImage = useCallback(async () => {
+    const canvas = await buildExportCanvas('png');
+    if (!canvas) return;
+    try {
+      const blob = await exportCanvasToBlob(canvas, 'image/png', 1);
+      if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+        showToast('ব্রাউজার ক্লিপবোর্ড কপি সমর্থন করে না');
+        return;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setCopyDone(true);
+      showToast('ছবি ক্লিপবোর্ডে কপি হয়েছে ✓');
+      window.setTimeout(() => setCopyDone(false), 2200);
+    } catch {
+      showToast('কপি করা যায়নি, ডাউনলোড বাটন ব্যবহার করুন');
+    }
+  }, [buildExportCanvas, showToast]);
+
+  const addExtraImageFile = useCallback(
+    (file: File, coords?: { x: number; y: number }) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') return;
+        const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const item: ExtraImageItem = {
+          id,
+          name: file.name || 'পেস্ট করা ছবি',
+          dataUrl: reader.result,
+          x: coords ? Math.max(0.08, Math.min(0.92, coords.x)) : 0.5,
+          y: coords ? Math.max(0.08, Math.min(0.92, coords.y)) : 0.5,
+          widthPercent: 34,
+          opacity: 100,
+          borderRadius: 16,
+        };
+        commitHistory();
+        setSnapshot((prev) => ({
+          ...prev,
+          extraImages: [...prev.extraImages, item],
+          layerOrder: [
+            ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+            `image:${id}`,
+          ],
+        }));
+        setSelectedLayerId(`image:${id}`);
+        setActiveExtraImageId(id);
+        flashOutline(`image:${id}`);
+        showToast('অতিরিক্ত ছবি যোগ হয়েছে ✓');
+      };
+      reader.readAsDataURL(file);
+    },
+    [commitHistory, flashOutline, showToast],
+  );
+
+  const handlePasteFromClipboard = useCallback(async () => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) {
+        showToast('ছবি পেস্ট করতে Ctrl+V চাপুন');
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const file = new File([blob], 'pasted-image.png', { type: imgType });
+          addExtraImageFile(file);
+          return;
+        }
+      }
+      showToast('ক্লিপবোর্ডে কোনো ছবি পাওয়া যায়নি');
+    } catch {
+      showToast('ছবি পেস্ট করতে ক্যানভাসে ক্লিক করে Ctrl+V চাপুন');
+    }
+  }, [addExtraImageFile, showToast]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (currentView !== 'editor') return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleManualSave();
+      } else if (!isInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        !isInput &&
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' ||
+          ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z'))
+      ) {
+        e.preventDefault();
+        handleRedo();
+      } else if (!isInput && e.code === 'Space') {
+        e.preventDefault();
+        setSpacePressed(true);
+      } else if (!isInput && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        if (snapshot.layerLocks[selectedLayerId]) return;
+        e.preventDefault();
+        const step = e.shiftKey ? 0.02 : 0.005;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+
+        setSnapshot((prev) => {
+          if (selectedLayerId === 'headline') {
+            return {
+              ...prev,
+              textOffsetX: Math.max(-0.85, Math.min(0.85, prev.textOffsetX + dx)),
+              textOffsetY: Math.max(-0.85, Math.min(0.85, prev.textOffsetY + dy)),
+            };
+          }
+          if (selectedLayerId === 'photo') {
+            return {
+              ...prev,
+              photoPanX: Math.max(-220, Math.min(220, Math.round(prev.photoPanX + dx * 200))),
+              photoPanY: Math.max(-220, Math.min(220, Math.round(prev.photoPanY + dy * 200))),
+            };
+          }
+          if (selectedLayerId === 'logo') {
+            return {
+              ...prev,
+              logoSettings: {
+                ...prev.logoSettings,
+                x: Math.max(-200, Math.min(200, Math.round(prev.logoSettings.x + dx * 400))),
+                y: Math.max(-200, Math.min(200, Math.round(prev.logoSettings.y + dy * 400))),
+              },
+            };
+          }
+          if (selectedLayerId.startsWith('text:')) {
+            const id = selectedLayerId.slice(5);
+            return {
+              ...prev,
+              customTexts: prev.customTexts.map((item) =>
+                item.id === id
+                  ? {
+                      ...item,
+                      x: Math.max(0.03, Math.min(0.97, item.x + dx)),
+                      y: Math.max(0.03, Math.min(0.97, item.y + dy)),
+                    }
+                  : item,
+              ),
+            };
+          }
+          if (selectedLayerId.startsWith('image:')) {
+            const id = selectedLayerId.slice(6);
+            return {
+              ...prev,
+              extraImages: prev.extraImages.map((item) =>
+                item.id === id
+                  ? {
+                      ...item,
+                      x: Math.max(0.02, Math.min(0.98, item.x + dx)),
+                      y: Math.max(0.02, Math.min(0.98, item.y + dy)),
+                    }
+                  : item,
+              ),
+            };
+          }
+          if (selectedLayerId.startsWith('shape:')) {
+            const id = selectedLayerId.slice(6);
+            return {
+              ...prev,
+              decorShapes: prev.decorShapes.map((item) =>
+                item.id === id
+                  ? {
+                      ...item,
+                      x: Math.max(0.03, Math.min(0.97, item.x + dx)),
+                      y: Math.max(0.03, Math.min(0.97, item.y + dy)),
+                    }
+                  : item,
+              ),
+            };
+          }
+          return prev;
+        });
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            addExtraImageFile(file);
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [currentView, handleManualSave, handleUndo, handleRedo, selectedLayerId, snapshot.layerLocks, addExtraImageFile]);
+
+  const resetStageView = useCallback(() => {
+    setStageZoomMode('fit');
+    setStageZoomPercent(100);
+    setStagePanX(0);
+    setStagePanY(0);
+  }, []);
+
+  const handleCanvasStart = (clientX: number, clientY: number) => {
+    if (spacePressed || panToolActive) return;
+    const canvas = canvasRef.current;
+    const renderRes = renderResultRef.current;
+    if (!canvas || !renderRes) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const normX = (clientX - rect.left) / Math.max(1, rect.width);
+    const normY = (clientY - rect.top) / Math.max(1, rect.height);
+    const cx = normX * renderRes.canvasWidth;
+    const cy = normY * renderRes.canvasHeight;
+
+    if (pencilMode) {
+      const id = `txt-${Date.now()}`;
+      const newText: CustomTextItem = {
+        id,
+        text: 'নতুন টেক্সট',
+        x: Math.max(0.08, Math.min(0.92, normX)),
+        y: Math.max(0.08, Math.min(0.92, normY)),
+        fontSize: 34,
+        color: '#0f172a',
+        bgColor: '#ffffff',
+        fontId: snapshot.fontId,
+        align: 'center',
+      };
+      commitHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        customTexts: [...prev.customTexts, newText],
+        layerOrder: [
+          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          `text:${id}`,
+        ],
+      }));
+      setPencilMode(false);
+      setActiveTab('text');
+      setSelectedLayerId(`text:${id}`);
+      setActiveCustomTextId(id);
+      flashOutline(`text:${id}`);
+      return;
+    }
+
+    // Check corner scale handles first when photo layer is selected
+    if (
+      selectedLayerId === 'photo' &&
+      !snapshot.photoDeleted &&
+      activePhotoImg &&
+      snapshot.layerVisibility['photo'] !== false &&
+      !snapshot.layerLocks['photo'] &&
+      renderRes.photoHitBox
+    ) {
+      const W = renderRes.canvasWidth;
+      const H = renderRes.canvasHeight;
+      const box = renderRes.photoHitBox;
+      const hx1 = Math.max(18, Math.min(W - 44, box.x));
+      const hy1 = Math.max(18, Math.min(H - 44, box.y));
+      const hx2 = Math.max(44, Math.min(W - 18, box.x + box.width));
+      const hy2 = Math.max(44, Math.min(H - 18, box.y + box.height));
+      const hitRadius = Math.max(38, W * 0.045);
+      const corners: Array<[number, number]> = [
+        [hx1, hy1],
+        [hx2, hy1],
+        [hx2, hy2],
+        [hx1, hy2],
+      ];
+      const hitCorner = corners.some(([px, py]) => Math.hypot(cx - px, cy - py) <= hitRadius);
+      if (hitCorner) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        const photoCenterX = (box.x + box.width / 2) / W;
+        const photoCenterY = (box.y + box.height / 2) / H;
+        const centerClientX = rect.left + photoCenterX * rect.width;
+        const centerClientY = rect.top + photoCenterY * rect.height;
+        const initDist = Math.max(20, Math.hypot(clientX - centerClientX, clientY - centerClientY));
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'photo-scale',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initZoom: snapshot.photoZoom,
+          initDist,
+          centerClientX,
+          centerClientY,
+        };
+        return;
+      }
+    }
+
+    // Check interactive hitboxes in actual top-to-bottom visual layer order
+    for (const layerId of [...resolvedLayerOrder].reverse()) {
+      if (snapshot.layerVisibility[layerId] === false || snapshot.layerLocks[layerId]) continue;
+
+      if (layerId.startsWith('shape:')) {
+        const id = layerId.slice(6);
+        const hit = renderRes.decorShapeHitBoxes.find((b) => b.id === id);
+        const sh = snapshot.decorShapes.find((s) => s.id === id);
+        if (hit && sh && hitTestBox(cx, cy, hit.box)) {
+          if (!gestureHistoryCommittedRef.current) {
+            commitHistory();
+            gestureHistoryCommittedRef.current = true;
+          }
+          setSelectedLayerId(layerId);
+          setActiveDecorShapeId(id);
+          setActiveCustomTextId(null);
+          setActiveExtraImageId(null);
+          dragElementRef.current = {
+            ...dragElementRef.current,
+            mode: 'decor-shape',
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            targetId: id,
+            initNormX: sh.x,
+            initNormY: sh.y,
+          };
+          return;
+        }
+      } else if (layerId.startsWith('image:')) {
+        const id = layerId.slice(6);
+        const hit = renderRes.extraImageHitBoxes.find((b) => b.id === id);
+        const img = snapshot.extraImages.find((item) => item.id === id);
+        if (hit && img && hitTestBox(cx, cy, hit.box)) {
+          if (!gestureHistoryCommittedRef.current) {
+            commitHistory();
+            gestureHistoryCommittedRef.current = true;
+          }
+          setSelectedLayerId(layerId);
+          setActiveExtraImageId(id);
+          setActiveCustomTextId(null);
+          setActiveDecorShapeId(null);
+          dragElementRef.current = {
+            ...dragElementRef.current,
+            mode: 'extra-image',
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            targetId: id,
+            initNormX: img.x,
+            initNormY: img.y,
+          };
+          return;
+        }
+      } else if (layerId.startsWith('text:')) {
+        const id = layerId.slice(5);
+        const hit = renderRes.customTextHitBoxes.find((b) => b.id === id);
+        const item = snapshot.customTexts.find((t) => t.id === id);
+        if (hit && item && hitTestBox(cx, cy, hit.box)) {
+          if (!gestureHistoryCommittedRef.current) {
+            commitHistory();
+            gestureHistoryCommittedRef.current = true;
+          }
+          setSelectedLayerId(layerId);
+          setActiveCustomTextId(id);
+          setActiveExtraImageId(null);
+          setActiveDecorShapeId(null);
+          dragElementRef.current = {
+            ...dragElementRef.current,
+            mode: 'custom-text',
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            targetId: id,
+            initNormX: item.x,
+            initNormY: item.y,
+          };
+          return;
+        }
+      } else if (layerId === 'logo' && hitTestBox(cx, cy, renderRes.logoHitBox)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('logo');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'logo',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initLogoX: snapshot.logoSettings.x,
+          initLogoY: snapshot.logoSettings.y,
+        };
+        return;
+      } else if (layerId === 'subheading' && hitTestBox(cx, cy, renderRes.subheadingHitBox)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('subheading');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'subheading',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initOffsetX: snapshot.subheading.offsetX,
+          initOffsetY: snapshot.subheading.offsetY,
+        };
+        return;
+      } else if (layerId === 'headline' && hitTestBox(cx, cy, renderRes.textHitBox)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('headline');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'headline',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initOffsetX: snapshot.textOffsetX,
+          initOffsetY: snapshot.textOffsetY,
+        };
+        return;
+      } else if (layerId === 'photo' && !snapshot.photoDeleted && hitTestBox(cx, cy, renderRes.photoHitBox)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('photo');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'photo',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initPanX: snapshot.photoPanX,
+          initPanY: snapshot.photoPanY,
+        };
+        return;
+      }
+    }
+  };
+
+  const handleCanvasMove = (clientX: number, clientY: number) => {
+    const state = dragElementRef.current;
+    if (state.mode === 'none') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const dx = (clientX - state.startClientX) / Math.max(1, rect.width);
+    const dy = (clientY - state.startClientY) / Math.max(1, rect.height);
+    if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) {
+      state.moved = true;
+    }
+
+    if (state.mode === 'photo-scale' && activePhotoImg) {
+      const dist = Math.max(12, Math.hypot(clientX - state.centerClientX, clientY - state.centerClientY));
+      const ratio = dist / Math.max(18, state.initDist);
+      const nextZoom = Math.max(0.35, Math.min(3.0, Number((state.initZoom * ratio).toFixed(2))));
+      setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom }));
+      return;
+    }
+
+    if (state.mode === 'headline') {
+      let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      let nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      const snappedX = Math.abs(nextX) < 0.012;
+      const snappedY = Math.abs(nextY) < 0.012;
+      if (snappedX) nextX = 0;
+      if (snappedY) nextY = 0;
+      setSnapState({ isDragging: true, snappedX, snappedY });
+      setSnapshot((prev) => ({ ...prev, textOffsetX: nextX, textOffsetY: nextY }));
+    } else if (state.mode === 'subheading') {
+      const nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      const nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      setSnapshot((prev) => ({
+        ...prev,
+        subheading: { ...prev.subheading, offsetX: nextX, offsetY: nextY },
+      }));
+    } else if (state.mode === 'photo' && activePhotoImg) {
+      const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
+      const panY = Math.round(Math.max(-220, Math.min(220, state.initPanY + dy * 200)));
+      setSnapshot((prev) => ({ ...prev, photoPanX: panX, photoPanY: panY }));
+    } else if (state.mode === 'logo') {
+      const lx = Math.round(Math.max(-220, Math.min(220, state.initLogoX + dx * 220)));
+      const ly = Math.round(Math.max(-220, Math.min(220, state.initLogoY + dy * 220)));
+      setSnapshot((prev) => ({ ...prev, logoSettings: { ...prev.logoSettings, x: lx, y: ly } }));
+    } else if (state.mode === 'custom-text' && state.targetId) {
+      const id = state.targetId;
+      const nx = Math.max(0.03, Math.min(0.97, state.initNormX + dx));
+      const ny = Math.max(0.03, Math.min(0.97, state.initNormY + dy));
+      setSnapshot((prev) => ({
+        ...prev,
+        customTexts: prev.customTexts.map((t) => (t.id === id ? { ...t, x: nx, y: ny } : t)),
+      }));
+    } else if (state.mode === 'extra-image' && state.targetId) {
+      const id = state.targetId;
+      const nx = Math.max(0.02, Math.min(0.98, state.initNormX + dx));
+      const ny = Math.max(0.02, Math.min(0.98, state.initNormY + dy));
+      setSnapshot((prev) => ({
+        ...prev,
+        extraImages: prev.extraImages.map((item) => (item.id === id ? { ...item, x: nx, y: ny } : item)),
+      }));
+    } else if (state.mode === 'decor-shape' && state.targetId) {
+      const id = state.targetId;
+      const nx = Math.max(0.03, Math.min(0.97, state.initNormX + dx));
+      const ny = Math.max(0.03, Math.min(0.97, state.initNormY + dy));
+      setSnapshot((prev) => ({
+        ...prev,
+        decorShapes: prev.decorShapes.map((s) => (s.id === id ? { ...s, x: nx, y: ny } : s)),
+      }));
+    }
+  };
+
+  const handleCanvasEnd = () => {
+    const state = dragElementRef.current;
+    if (state.mode === 'photo' && !state.moved && !activePhotoImg) {
+      photoInputRef.current?.click();
+    }
+    dragElementRef.current.mode = 'none';
+    gestureHistoryCommittedRef.current = false;
+    setSnapState({ isDragging: false, snappedX: false, snappedY: false });
+  };
+
+  const handleCanvasMoveRef = useRef(handleCanvasMove);
+  handleCanvasMoveRef.current = handleCanvasMove;
+  const handleCanvasEndRef = useRef(handleCanvasEnd);
+  handleCanvasEndRef.current = handleCanvasEnd;
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointersRef.current.has(e.pointerId)) {
+        activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      }
+      const state = dragElementRef.current;
+      if (state.mode === 'photo-pinch' && activePointersRef.current.size >= 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+        const midX = (p1.clientX + p2.clientX) / 2;
+        const midY = (p1.clientY + p2.clientY) / 2;
+        const ratio = dist / Math.max(12, state.initDist);
+        const nextZoom = Math.max(0.35, Math.min(3.0, Number((state.initZoom * ratio).toFixed(2))));
+
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const rect = canvas.getBoundingClientRect();
+          const dx = (midX - state.initMidX) / Math.max(1, rect.width);
+          const dy = (midY - state.initMidY) / Math.max(1, rect.height);
+          const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
+          const panY = Math.round(Math.max(-220, Math.min(220, state.initPanY + dy * 200)));
+          setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom, photoPanX: panX, photoPanY: panY }));
+        } else {
+          setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom }));
+        }
+        return;
+      }
+      if (state.mode === 'none') return;
+      handleCanvasMoveRef.current(e.clientX, e.clientY);
+    };
+
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      activePointersRef.current.delete(e.pointerId);
+      if (dragElementRef.current.mode === 'photo-pinch') {
+        if (activePointersRef.current.size < 2) {
+          dragElementRef.current.mode = 'none';
+          gestureHistoryCommittedRef.current = false;
+        }
+        return;
+      }
+      if (dragElementRef.current.mode !== 'none' && activePointersRef.current.size === 0) {
+        handleCanvasEndRef.current();
+      }
+    };
+
+    const onWindowBlur = () => {
+      activePointersRef.current.clear();
+      if (dragElementRef.current.mode !== 'none') {
+        handleCanvasEndRef.current();
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUpOrCancel);
+    window.addEventListener('pointercancel', onPointerUpOrCancel);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUpOrCancel);
+      window.removeEventListener('pointercancel', onPointerUpOrCancel);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, []);
+
+  const commitHistoryRef = useRef(commitHistory);
+  commitHistoryRef.current = commitHistory;
+  const wheelPhotoInfoRef = useRef({
+    photoDeleted: snapshot.photoDeleted,
+    locked: !!snapshot.layerLocks['photo'],
+    selectedLayerId,
+    hasActivePhoto: !!activePhotoImg,
+  });
+  wheelPhotoInfoRef.current = {
+    photoDeleted: snapshot.photoDeleted,
+    locked: !!snapshot.layerLocks['photo'],
+    selectedLayerId,
+    hasActivePhoto: !!activePhotoImg,
+  };
+
+  useEffect(() => {
+    if (currentView !== 'editor') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      const info = wheelPhotoInfoRef.current;
+      const renderRes = renderResultRef.current;
+      if (info.photoDeleted || info.locked || !info.hasActivePhoto || !renderRes) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const cx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * renderRes.canvasWidth;
+      const cy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * renderRes.canvasHeight;
+      const overPhoto = hitTestBox(cx, cy, renderRes.photoHitBox);
+      if (!overPhoto && !(info.selectedLayerId === 'photo' && (e.ctrlKey || e.metaKey))) return;
+
+      e.preventDefault();
+      if (!wheelHistoryTimerRef.current) {
+        commitHistoryRef.current();
+      }
+      if (wheelHistoryTimerRef.current) window.clearTimeout(wheelHistoryTimerRef.current);
+      wheelHistoryTimerRef.current = window.setTimeout(() => {
+        wheelHistoryTimerRef.current = null;
+      }, 500);
+
+      const scaleFactor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.008 : 0.0018));
+      setSelectedLayerId('photo');
+      setSnapshot((prev) => ({
+        ...prev,
+        photoZoom: Math.max(0.35, Math.min(3.0, Number((prev.photoZoom * scaleFactor).toFixed(2)))),
+      }));
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [currentView]);
+
+  const handleStageMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement | null;
+    const isStageArea = e.target === e.currentTarget || target?.dataset.stageArea === 'true';
+    if ((spacePressed || panToolActive || isStageArea) && e.button === 0) {
+      e.preventDefault();
+      stagePanRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        initPanX: stagePanX,
+        initPanY: stagePanY,
+      };
+      setIsStageDragging(true);
+    }
+  };
+
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!stagePanRef.current.active) return;
+      const dx = e.clientX - stagePanRef.current.startX;
+      const dy = e.clientY - stagePanRef.current.startY;
+      setStagePanX(Math.max(-900, Math.min(900, Math.round(stagePanRef.current.initPanX + dx))));
+      setStagePanY(Math.max(-900, Math.min(900, Math.round(stagePanRef.current.initPanY + dy))));
+    };
+    const onMouseUp = () => {
+      if (stagePanRef.current.active) {
+        stagePanRef.current.active = false;
+        setIsStageDragging(false);
+      }
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
+  const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        commitHistory();
+        setSnapshot((prev) => ({
+          ...prev,
+          photoSrc: reader.result as string,
+          photoOriginalSrc: reader.result as string,
+          photoDeleted: false,
+          photoZoom: 1,
+          photoPanX: 0,
+          photoPanY: 0,
+          photoRotation: 0,
+          photoCrop: null,
+          templatePhotoTransforms: {},
+        }));
+        showToast('মূল ছবি পরিবর্তন হয়েছে ✓');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        commitHistory();
+        setSnapshot((prev) => ({
+          ...prev,
+          logoSettings: {
+            ...prev.logoSettings,
+            dataUrl: reader.result as string,
+            hideDefaultBrand: false,
+          },
+        }));
+        showToast('কাস্টম লোগো যুক্ত হয়েছে ✓');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleExtraImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    files.forEach((f, idx) =>
+      addExtraImageFile(f, {
+        x: Math.min(0.85, 0.48 + idx * 0.04),
+        y: Math.min(0.85, 0.48 + idx * 0.04),
+      }),
+    );
+  };
+
+  const handleCustomFontUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const label = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
+        const familyName = `CustomFont_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const face = await new FontFace(familyName, buffer).load();
+        document.fonts.add(face);
+        const preset: FontPreset = {
+          id: `custom-${Date.now()}-${label}`,
+          label: `${label} (কাস্টম)`,
+          family: `'${familyName}', 'Hind Siliguri', sans-serif`,
+          weight: 700,
+          isCustom: true,
+        };
+        setCustomFonts((prev) => [...prev, preset]);
+        setSnapshot((prev) => ({ ...prev, fontId: preset.id }));
+        setFontRefreshTick((n) => n + 1);
+        showToast(`ফন্ট "${label}" যুক্ত হয়েছে ✓`);
+      } catch {
+        showToast('ফন্ট ফাইলটি লোড করা যায়নি');
+      }
+    }
+  };
+
+  const handleMoveLayerStep = (id: LayerId, direction: 'up' | 'down') => {
+    commitHistory();
+    setSnapshot((prev) => {
+      const order = [
+        ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+      ];
+      const index = order.indexOf(id);
+      if (index < 0) return prev;
+      const targetIndex = direction === 'up' ? index + 1 : index - 1;
+      if (targetIndex < 0 || targetIndex >= order.length) return prev;
+      [order[index], order[targetIndex]] = [order[targetIndex], order[index]];
+      return { ...prev, layerOrder: order };
+    });
+  };
+
+  const handleResetFullDesign = () => {
+    commitHistory();
+    const nextTransforms = { ...(snapshot.templatePhotoTransforms || {}) };
+    delete nextTransforms[activeTemplate.id];
+    const fresh = createSnapshotFromTemplate(activeTemplate, {
+      projectName: snapshot.projectName,
+      photoSrc: snapshot.photoSrc,
+      photoOriginalSrc: snapshot.photoOriginalSrc,
+      photoDeleted: snapshot.photoDeleted,
+      photoZoom: 1,
+      photoPanX: 0,
+      photoPanY: 0,
+      photoRotation: 0,
+      photoCrop: null,
+      templatePhotoTransforms: nextTransforms,
+    });
+    setSnapshot(fresh);
+    setActiveCustomTextId(null);
+    setActiveExtraImageId(null);
+    setActiveDecorShapeId(null);
+    setSelectedLayerId('headline');
+    showToast('সম্পূর্ণ ডিজাইন রিসেট করা হয়েছে ✓');
+  };
+
+  const handleCloseWelcome = useCallback(() => setWelcomeOpen(false), []);
+  const handleStartEditorFromWelcome = useCallback(() => {
+    setWelcomeOpen(false);
+    setCurrentView('editor');
+  }, []);
+
+  const welcomeModalNode = (
+    <WelcomeModal
+      open={welcomeOpen}
+      onClose={handleCloseWelcome}
+      onStartEditor={handleStartEditorFromWelcome}
+    />
+  );
+
+  if (currentView === 'my-work') {
+    return (
+      <>
+        <MyWorkPage
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          savedCount={projects.length}
+          defaultPhotoImg={defaultPhotoImg}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onOpenProject={handleOpenProject}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
+          onDeleteProject={handleDeleteProject}
+        />
+        {welcomeModalNode}
+      </>
+    );
+  }
+
+  if (currentView === 'templates') {
+    return (
+      <>
+        <TemplatesPage
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          savedCount={projects.length}
+          defaultPhotoImg={defaultPhotoImg}
+          onUseTemplate={handleUseTemplate}
+        />
+        {welcomeModalNode}
+      </>
+    );
+  }
+
+  if (currentView === 'home') {
+    return (
+      <>
+        <HomePage
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          savedCount={projects.length}
+          defaultPhotoImg={defaultPhotoImg}
+          onUseTemplate={handleUseTemplate}
+        />
+        {welcomeModalNode}
+      </>
+    );
+  }
+
+  if (currentView === 'learn') {
+    return (
+      <>
+        <LearnPage
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          savedCount={projects.length}
+        />
+        {welcomeModalNode}
+      </>
+    );
+  }
+
+  const defaultQuote = buildQuoteSettings(activeTemplate);
+
+  const inspectorProps: Omit<InspectorPanelProps, 'activeTab'> = {
+    activeTemplate,
+    defaultPhotoImg,
+    onSelectTemplate: handleSwitchTemplateInEditor,
+    headline: snapshot.headline,
+    onChangeHeadline: (headline) => setSnapshot((prev) => ({ ...prev, headline })),
+    highlights: snapshot.highlights,
+    onAddHighlight: (text, start, end) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        highlights: prev.highlights.some((h) => h.text === text)
+          ? prev.highlights
+          : [...prev.highlights, { id: `hi-${Date.now()}`, start, end, text }],
+      })),
+    onRemoveHighlight: (id) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        highlights: prev.highlights.filter((h) => h.id !== id),
+      })),
+    onClearHighlights: () => setSnapshot((prev) => ({ ...prev, highlights: [] })),
+    lineMode: snapshot.lineMode,
+    onChangeLineMode: (lineMode) => setSnapshot((prev) => ({ ...prev, lineMode })),
+    headlineAlign: snapshot.headlineAlign,
+    onChangeHeadlineAlign: (headlineAlign) => setSnapshot((prev) => ({ ...prev, headlineAlign })),
+    fonts: allFonts,
+    fontId: snapshot.fontId,
+    onChangeFontId: (fontId) => setSnapshot((prev) => ({ ...prev, fontId })),
+    onTriggerFontUpload: () => fontInputRef.current?.click(),
+    fontSizePercent: snapshot.fontSizePercent,
+    onChangeFontSizePercent: (fontSizePercent) => setSnapshot((prev) => ({ ...prev, fontSizePercent })),
+    lineGapPercent: snapshot.lineGapPercent,
+    onChangeLineGapPercent: (lineGapPercent) => setSnapshot((prev) => ({ ...prev, lineGapPercent })),
+    textOffsetX: snapshot.textOffsetX,
+    textOffsetY: snapshot.textOffsetY,
+    onChangeTextOffset: (textOffsetX, textOffsetY) =>
+      setSnapshot((prev) => ({ ...prev, textOffsetX, textOffsetY })),
+    textShadow: snapshot.textShadow,
+    onChangeTextShadow: (textShadow) => setSnapshot((prev) => ({ ...prev, textShadow })),
+    textColor: snapshot.textColor,
+    onChangeTextColor: (textColor) => setSnapshot((prev) => ({ ...prev, textColor })),
+    highlightColor: snapshot.highlightColor,
+    onChangeHighlightColor: (highlightColor) => setSnapshot((prev) => ({ ...prev, highlightColor })),
+    onResetStyleAll: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        lineMode: 'auto',
+        fontId: activeTemplate.defaultFontId || 'anek-bangla-heavy',
+        fontSizePercent: 100,
+        lineGapPercent: 92,
+        textOffsetX: 0,
+        textOffsetY: 0,
+        textShadow: false,
+        textColor: activeTemplate.defaultTextColor,
+        highlightColor: activeTemplate.defaultHighlightColor,
+        headlineAlign: activeTemplate.headlineAlign,
+        palette: { ...activeTemplate.palette },
+        quoteSettings: {
+          ...prev.quoteSettings,
+          quoteMarkStyle: defaultQuote.quoteMarkStyle,
+          quoteMarkColor: defaultQuote.quoteMarkColor,
+          quoteMarkSizePercent: defaultQuote.quoteMarkSizePercent,
+          showDecorShapes: defaultQuote.showDecorShapes,
+          showQuoteMarks: defaultQuote.showQuoteMarks,
+          showSocialIcons: defaultQuote.showSocialIcons,
+          cardSurfaceColor: defaultQuote.cardSurfaceColor,
+          authorNameColor: defaultQuote.authorNameColor,
+          authorTitleColor: defaultQuote.authorTitleColor,
+        },
+      })),
+    onResetFullDesign: handleResetFullDesign,
+    websiteUrl: snapshot.websiteUrl,
+    onChangeWebsiteUrl: (websiteUrl) => setSnapshot((prev) => ({ ...prev, websiteUrl })),
+    dateText: snapshot.dateText,
+    onChangeDateText: (dateText) => setSnapshot((prev) => ({ ...prev, dateText })),
+    kickerText: snapshot.kickerText,
+    onChangeKickerText: (kickerText) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        kickerText,
+        quoteSettings: { ...prev.quoteSettings, badgeText: kickerText },
+      })),
+    footerCtaText: snapshot.footerCtaText,
+    onChangeFooterCtaText: (footerCtaText) => setSnapshot((prev) => ({ ...prev, footerCtaText })),
+    palette: snapshot.palette,
+    onUpdatePalette: (key, val) =>
+      setSnapshot((prev) => ({ ...prev, palette: { ...prev.palette, [key]: val } })),
+    quoteSettings: snapshot.quoteSettings,
+    onUpdateQuoteSetting: (key, val) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        ...(key === 'badgeText' && typeof val === 'string' ? { kickerText: val } : {}),
+        quoteSettings: { ...prev.quoteSettings, [key]: val },
+      })),
+    onResetQuoteSettings: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        kickerText: activeTemplate.kickerText,
+        footerCtaText: activeTemplate.footerCtaText,
+        websiteUrl: activeTemplate.websiteUrl,
+        quoteSettings: { ...defaultQuote, badgeText: activeTemplate.kickerText || defaultQuote.badgeText },
+      })),
+    subheading: snapshot.subheading,
+    onUpdateSubheading: (patch) =>
+      setSnapshot((prev) => ({ ...prev, subheading: { ...prev.subheading, ...patch } })),
+    photoSrc: snapshot.photoSrc,
+    photoDeleted: snapshot.photoDeleted,
+    photoZoom: snapshot.photoZoom,
+    onChangePhotoZoom: (photoZoom) => setSnapshot((prev) => ({ ...prev, photoZoom })),
+    photoPanX: snapshot.photoPanX,
+    onChangePhotoPanX: (photoPanX) => setSnapshot((prev) => ({ ...prev, photoPanX })),
+    photoPanY: snapshot.photoPanY,
+    onChangePhotoPanY: (photoPanY) => setSnapshot((prev) => ({ ...prev, photoPanY })),
+    photoRotation: snapshot.photoRotation,
+    onChangePhotoRotation: (photoRotation) => setSnapshot((prev) => ({ ...prev, photoRotation })),
+    photoCrop: snapshot.photoCrop,
+    onOpenCropModal: () => setCropModalOpen(true),
+    onClearPhotoCrop: () => setSnapshot((prev) => ({ ...prev, photoCrop: null })),
+    onTriggerPhotoUpload: () => photoInputRef.current?.click(),
+    onDeletePhoto: () => setSnapshot((prev) => ({ ...prev, photoDeleted: true })),
+    onResetPhoto: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        photoSrc: DEFAULT_PHOTO_SRC,
+        photoOriginalSrc: undefined,
+        photoDeleted: false,
+        photoZoom: 1,
+        photoPanX: 0,
+        photoPanY: 0,
+        photoRotation: 0,
+        photoCrop: null,
+        templatePhotoTransforms: {},
+        quoteSettings: {
+          ...prev.quoteSettings,
+          photoStyle: defaultQuote.photoStyle,
+          photoRimColor: defaultQuote.photoRimColor,
+        },
+      })),
+    logoSettings: snapshot.logoSettings,
+    onUpdateLogoSettings: (patch) =>
+      setSnapshot((prev) => ({ ...prev, logoSettings: { ...prev.logoSettings, ...patch } })),
+    onTriggerLogoUpload: () => logoInputRef.current?.click(),
+    onResetLogo: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        logoSettings: {
+          dataUrl: '',
+          scale: 100,
+          x: 0,
+          y: 0,
+          shape: 'original',
+          badgeStyle: 'none',
+          hideDefaultBrand: false,
+        },
+      })),
+    customTexts: snapshot.customTexts,
+    activeCustomTextId,
+    onSelectCustomText: (id) => {
+      setActiveCustomTextId(id);
+      if (id) {
+        setSelectedLayerId(`text:${id}`);
+        flashOutline(`text:${id}`);
+      }
+    },
+    onAddCustomText: () => {
+      const id = `txt-${Date.now()}`;
+      const newText: CustomTextItem = {
+        id,
+        text: 'নতুন টেক্সট',
+        x: 0.34,
+        y: 0.84,
+        fontSize: 34,
+        color: '#0f172a',
+        bgColor: '#ffffff',
+        fontId: snapshot.fontId,
+        align: 'center',
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        customTexts: [...prev.customTexts, newText],
+        layerOrder: [
+          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          `text:${id}`,
+        ],
+      }));
+      setSelectedLayerId(`text:${id}`);
+      setActiveCustomTextId(id);
+      flashOutline(`text:${id}`);
+    },
+    onUpdateCustomText: (id, patch) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        customTexts: prev.customTexts.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      })),
+    onDeleteCustomText: (id) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        customTexts: prev.customTexts.filter((t) => t.id !== id),
+      }));
+      if (activeCustomTextId === id) setActiveCustomTextId(null);
+      if (selectedLayerId === `text:${id}`) setSelectedLayerId('headline');
+    },
+    extraImages: snapshot.extraImages,
+    onTriggerAddExtraImage: () => extraImageInputRef.current?.click(),
+    onUpdateExtraImage: (id, patch) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        extraImages: prev.extraImages.map((img) => (img.id === id ? { ...img, ...patch } : img)),
+      })),
+    onDeleteExtraImage: (id) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        extraImages: prev.extraImages.filter((img) => img.id !== id),
+      }));
+      if (activeExtraImageId === id) setActiveExtraImageId(null);
+      if (selectedLayerId === `image:${id}`) setSelectedLayerId('headline');
+    },
+    onPromoteExtraImageToMain: (id) => {
+      const found = snapshot.extraImages.find((img) => img.id === id);
+      if (!found) return;
+      commitHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        photoSrc: found.dataUrl,
+        photoDeleted: false,
+        photoZoom: 1,
+        photoPanX: 0,
+        photoPanY: 0,
+        photoRotation: 0,
+        photoCrop: null,
+        templatePhotoTransforms: {},
+        extraImages: prev.extraImages.filter((img) => img.id !== id),
+      }));
+      setSelectedLayerId('photo');
+      showToast('ছবিটি মূল ছবি হিসেবে সেট করা হয়েছে ✓');
+    },
+    decorShapes: snapshot.decorShapes,
+    activeDecorShapeId,
+    onSelectDecorShape: (id) => {
+      setActiveDecorShapeId(id);
+      if (id) {
+        setSelectedLayerId(`shape:${id}`);
+        flashOutline(`shape:${id}`);
+      }
+    },
+    onAddDecorShape: (type) => {
+      const id = `shp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const shape: DecorShapeItem = {
+        id,
+        name: SHAPE_LABELS[type] || 'শেপ',
+        type,
+        x: 0.5,
+        y: 0.5,
+        widthPercent: type === 'line' ? 42 : type === 'pill' ? 28 : 18,
+        heightPercent: type === 'line' ? 1.4 : type === 'pill' ? 8 : 14,
+        fillColor: snapshot.palette.accent || '#4F46E5',
+        strokeColor: '#ffffff',
+        strokeWidth: 0,
+        opacity: 90,
+        rotation: 0,
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        decorShapes: [...prev.decorShapes, shape],
+        layerOrder: [
+          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          `shape:${id}`,
+        ],
+      }));
+      setSelectedLayerId(`shape:${id}`);
+      setActiveDecorShapeId(id);
+      flashOutline(`shape:${id}`);
+      showToast(`“${shape.name}” যোগ হয়েছে ✓`);
+    },
+    onUpdateDecorShape: (id, patch) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        decorShapes: prev.decorShapes.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      })),
+    onDeleteDecorShape: (id) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        decorShapes: prev.decorShapes.filter((s) => s.id !== id),
+      }));
+      if (activeDecorShapeId === id) setActiveDecorShapeId(null);
+      if (selectedLayerId === `shape:${id}`) setSelectedLayerId('headline');
+    },
+    resolvedLayerOrder,
+    selectedLayerId,
+    onSelectLayer: (id) => {
+      setSelectedLayerId(id);
+      flashOutline(id);
+      setActiveCustomTextId(id.startsWith('text:') ? id.slice(5) : null);
+      setActiveExtraImageId(id.startsWith('image:') ? id.slice(6) : null);
+      setActiveDecorShapeId(id.startsWith('shape:') ? id.slice(6) : null);
+    },
+    layerVisibility: snapshot.layerVisibility,
+    onToggleLayerVisibility: (id) => {
+      commitHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        layerVisibility: { ...prev.layerVisibility, [id]: prev.layerVisibility[id] === false },
+      }));
+    },
+    layerOpacity: snapshot.layerOpacity,
+    onChangeLayerOpacity: (id, val) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        layerOpacity: { ...prev.layerOpacity, [id]: Math.max(0, Math.min(100, val)) },
+      })),
+    layerLocks: snapshot.layerLocks,
+    onToggleLayerLock: (id) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        layerLocks: { ...prev.layerLocks, [id]: !prev.layerLocks[id] },
+      })),
+    onMoveLayerStep: handleMoveLayerStep,
+    onResetLayers: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        layerOrder: [...BASE_LAYER_ORDER],
+        layerVisibility: {},
+        layerOpacity: {},
+        layerLocks: {},
+      })),
+    exportFormat,
+    onChangeExportFormat: setExportFormat,
+    exportResolution,
+    onChangeExportResolution: setExportResolution,
+    exportQuality,
+    onChangeExportQuality: setExportQuality,
+    onDownload: handleDownload,
+    onCopyImage: handleCopyImage,
+    isDownloading,
+    downloadDone,
+    copyDone,
+    onCommitHistory: commitHistory,
+  };
+
+  const aspectRatio = activeTemplate.canvasWidth / activeTemplate.canvasHeight;
+  const maxStageWidth = aspectRatio >= 1 ? 540 : 490;
+
+  return (
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0B0F19] dark:text-slate-100">
+      <input ref={photoInputRef} type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+      <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+      <input
+        ref={extraImageInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleExtraImageUpload}
+        className="hidden"
+      />
+      <input
+        ref={fontInputRef}
+        type="file"
+        accept=".ttf,.otf,.woff,.woff2"
+        multiple
+        onChange={handleCustomFontUpload}
+        className="hidden"
+      />
+
+      <EditorTopBar
+        templateName={activeTemplate.name}
+        projectName={snapshot.projectName}
+        onRenameProject={(projectName) => setSnapshot((prev) => ({ ...prev, projectName }))}
+        saveStatus={saveStatus}
+        onManualSave={handleManualSave}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        exportFormat={exportFormat}
+        onChangeExportFormat={setExportFormat}
+        exportResolution={exportResolution}
+        onChangeExportResolution={setExportResolution}
+        onDownload={handleDownload}
+        isDownloading={isDownloading}
+        downloadDone={downloadDone}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        onNavigate={setCurrentView}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <div className="order-3 md:order-1 md:flex md:shrink-0">
+          <EditorSidebar
+            activeTab={activeTab}
+            mobileActiveTab={mobileActiveTab}
+            onSelectTab={(tab) => {
+              setActiveTab(tab);
+              setMobileActiveTab((prev) => (prev === tab ? null : tab));
+            }}
+            onShowShortcuts={() => setShortcutsOpen(true)}
+          />
+        </div>
+
+        <main
+          ref={stageContainerRef}
+          tabIndex={-1}
+          onDragEnter={(e: DragEvent<HTMLElement>) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              dragEnterCounterRef.current += 1;
+              setIsDragOverFile(true);
+            }
+          }}
+          onDragOver={(e: DragEvent<HTMLElement>) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              if (!isDragOverFile) setIsDragOverFile(true);
+            }
+          }}
+          onDragLeave={(e: DragEvent<HTMLElement>) => {
+            dragEnterCounterRef.current = Math.max(0, dragEnterCounterRef.current - 1);
+            if (dragEnterCounterRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as Node)) {
+              dragEnterCounterRef.current = 0;
+              setIsDragOverFile(false);
+            }
+          }}
+          onDrop={(e: DragEvent<HTMLElement>) => {
+            if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
+            e.preventDefault();
+            dragEnterCounterRef.current = 0;
+            setIsDragOverFile(false);
+
+            const canvas = canvasRef.current;
+            let dropCoords: { x: number; y: number } | undefined;
+            if (canvas) {
+              const rect = canvas.getBoundingClientRect();
+              if (
+                e.clientX >= rect.left &&
+                e.clientX <= rect.right &&
+                e.clientY >= rect.top &&
+                e.clientY <= rect.bottom
+              ) {
+                dropCoords = {
+                  x: (e.clientX - rect.left) / Math.max(1, rect.width),
+                  y: (e.clientY - rect.top) / Math.max(1, rect.height),
+                };
+              }
+            }
+
+            const imageFiles = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+            if (imageFiles.length === 0) {
+              showToast('শুধুমাত্র ছবি ফাইল ড্রপ করুন');
+              return;
+            }
+            imageFiles.forEach((f, idx) =>
+              addExtraImageFile(
+                f,
+                dropCoords
+                  ? { x: Math.min(0.88, dropCoords.x + idx * 0.04), y: Math.min(0.88, dropCoords.y + idx * 0.04) }
+                  : undefined,
+              ),
+            );
+          }}
+          onMouseDown={handleStageMouseDown}
+          onDoubleClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (e.target === e.currentTarget || target?.dataset.stageArea === 'true') {
+              resetStageView();
+            }
+          }}
+          className={`canvas-stage-dots relative order-1 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-2 outline-none md:order-2 md:p-5 ${
+            isStageDragging ? 'cursor-grabbing select-none' : spacePressed || panToolActive ? 'cursor-grab select-none' : ''
+          }`}
+        >
+          {isDragOverFile && (
+            <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#4F46E5] bg-[#EEF2FF]/90 backdrop-blur-xs dark:border-indigo-400 dark:bg-indigo-950/85">
+              <p className="text-sm font-bold text-[#0F172A] dark:text-white">ছবি এখানে ছেড়ে দিন</p>
+              <p className="text-xs font-medium text-[#4338CA] dark:text-indigo-200">
+                ছবিটি সরাসরি এডিটর প্যানেলে ও লেয়ারে যোগ হয়ে যাবে
+              </p>
+            </div>
+          )}
+
+          {/* Desktop Stage Floating Toolbar */}
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="relative z-20 mb-3 hidden flex-wrap items-center justify-center gap-1 rounded-xl border border-[#E5E7EB] bg-white/95 px-2 py-1 text-xs shadow-sm backdrop-blur-xs md:flex dark:border-[#1F2937] dark:bg-[#111827]/95"
+          >
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="পিছনে যান (Ctrl+Z)"
+              aria-label="আনডু"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35 dark:text-slate-200 dark:hover:bg-gray-800"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="সামনে যান (Ctrl+Y)"
+              aria-label="রিডু"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35 dark:text-slate-200 dark:hover:bg-gray-800"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-[#E5E7EB] dark:bg-[#1F2937]" />
+
+            <button
+              type="button"
+              onClick={() => setPanToolActive((p) => !p)}
+              title="ডিজাইন ডানে-বামে সরাতে ক্লিক করুন অথবা Space চেপে টানুন"
+              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
+                panToolActive || spacePressed
+                  ? 'bg-[#4F46E5] text-white'
+                  : 'text-[#0F172A] hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-gray-800'
+              }`}
+            >
+              <Hand className="h-3.5 w-3.5" />
+              <span>সরান</span>
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-[#E5E7EB] dark:bg-[#1F2937]" />
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setStageZoomMode('custom');
+                  setStageZoomPercent((z) => Math.max(30, z - 10));
+                }}
+                title="ছোট করুন"
+                aria-label="জুম আউট"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:hover:bg-gray-800 dark:hover:text-slate-100"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[44px] text-center text-[11.5px] font-semibold tabular-nums text-[#0F172A] dark:text-slate-200">
+                {toBengaliNumber(stageZoomPercent)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageZoomMode('custom');
+                  setStageZoomPercent((z) => Math.min(250, z + 10));
+                }}
+                title="বড় করুন"
+                aria-label="জুম ইন"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:hover:bg-gray-800 dark:hover:text-slate-100"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+
+              {(stageZoomMode !== 'fit' || stagePanX !== 0 || stagePanY !== 0) && (
+                <button
+                  type="button"
+                  onClick={resetStageView}
+                  title="মাঝে ও ডিফল্ট সাইজে ফেরান"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold text-[#4F46E5] hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>ফিট</span>
+                </button>
+              )}
+            </div>
+
+            <span className="mx-0.5 h-4 w-px bg-[#E5E7EB] dark:bg-[#1F2937]" />
+
+            <span className="px-1.5 text-[11.5px] font-medium tabular-nums text-[#64748B] dark:text-slate-400">
+              {toBengaliNumber(activeTemplate.canvasWidth)} × {toBengaliNumber(activeTemplate.canvasHeight)} px
+            </span>
+
+            <span className="mx-0.5 h-4 w-px bg-[#E5E7EB] dark:bg-[#1F2937]" />
+
+            <button
+              type="button"
+              onClick={() => setPencilMode((p) => !p)}
+              title="কার্ডের যেকোনো জায়গায় ক্লিক করে টেক্সট যোগ করুন"
+              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
+                pencilMode
+                  ? 'bg-[#4F46E5] text-white'
+                  : 'text-[#0F172A] hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-gray-800'
+              }`}
+            >
+              <PenTool className="h-3 w-3" />
+              <span>পেন্সিল</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePasteFromClipboard}
+              title="কপি করা ছবি পেস্ট করুন (Ctrl+V)"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-gray-800"
+            >
+              <ClipboardPaste className="h-3 w-3 text-[#4F46E5]" />
+              <span>পেস্ট</span>
+            </button>
+          </div>
+
+          <div
+            data-stage-area="true"
+            className="relative flex min-h-0 w-full flex-1 items-center justify-center"
+          >
+            <div
+              className={`relative shrink-0 overflow-hidden rounded-xl bg-white shadow-[0_12px_36px_rgba(15,23,42,0.12)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.45)] ${
+                pencilMode
+                  ? 'ring-2 ring-[#4F46E5]'
+                  : 'ring-1 ring-black/5 dark:ring-white/10'
+              } ${
+                isStageDragging ? 'transition-none' : 'transition-[width,height,box-shadow] duration-200 ease-out'
+              }`}
+              style={{
+                aspectRatio: `${activeTemplate.canvasWidth} / ${activeTemplate.canvasHeight}`,
+                width:
+                  stageZoomMode === 'fit'
+                    ? `min(100%, ${maxStageWidth}px, calc((100dvh - 195px) * ${aspectRatio}))`
+                    : `${Math.round((maxStageWidth * stageZoomPercent) / 100)}px`,
+                transform: `translate3d(${stagePanX}px, ${stagePanY}px, 0)`,
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                width={activeTemplate.canvasWidth}
+                height={activeTemplate.canvasHeight}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 && e.pointerType === 'mouse') return;
+                  if (spacePressed || panToolActive) return;
+                  e.preventDefault();
+                  activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+
+                  if (
+                    activePointersRef.current.size === 2 &&
+                    !snapshot.photoDeleted &&
+                    activePhotoImg &&
+                    !snapshot.layerLocks['photo'] &&
+                    snapshot.layerVisibility['photo'] !== false
+                  ) {
+                    const pts = Array.from(activePointersRef.current.values());
+                    const p1 = pts[0];
+                    const p2 = pts[1];
+                    const dist = Math.max(12, Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY));
+                    const midX = (p1.clientX + p2.clientX) / 2;
+                    const midY = (p1.clientY + p2.clientY) / 2;
+                    if (!gestureHistoryCommittedRef.current) {
+                      commitHistory();
+                      gestureHistoryCommittedRef.current = true;
+                    }
+                    setSelectedLayerId('photo');
+                    setActiveCustomTextId(null);
+                    setActiveExtraImageId(null);
+                    setActiveDecorShapeId(null);
+                    dragElementRef.current = {
+                      ...dragElementRef.current,
+                      mode: 'photo-pinch',
+                      moved: true,
+                      initZoom: snapshot.photoZoom,
+                      initDist: dist,
+                      initMidX: midX,
+                      initMidY: midY,
+                      initPanX: snapshot.photoPanX,
+                      initPanY: snapshot.photoPanY,
+                    };
+                    return;
+                  }
+
+                  handleCanvasStart(e.clientX, e.clientY);
+                }}
+                className={`block h-full w-full select-none touch-none ${
+                  isStageDragging
+                    ? 'cursor-grabbing'
+                    : spacePressed || panToolActive
+                    ? 'cursor-grab'
+                    : pencilMode
+                    ? 'cursor-crosshair'
+                    : 'cursor-grab active:cursor-grabbing'
+                }`}
+              />
+            </div>
+          </div>
+
+          {toastMessage && (
+            <div className="pointer-events-none absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-xl bg-[#0F172A]/92 px-3.5 py-2 text-[12.5px] font-semibold text-white shadow-lg backdrop-blur-xs dark:bg-slate-800">
+              {toastMessage}
+            </div>
+          )}
+        </main>
+
+        {/* Desktop Inspector Sidebar */}
+        <aside
+          aria-label="প্রপার্টি ইন্সপেক্টর"
+          className="order-2 hidden w-[348px] shrink-0 flex-col border-l border-[#E5E7EB] bg-white md:order-3 md:flex lg:w-[368px] dark:border-[#1F2937] dark:bg-[#111827]"
+        >
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#E5E7EB] px-4 dark:border-[#1F2937]">
+            <h2 className="text-[13.5px] font-bold text-[#0F172A] dark:text-slate-100">
+              {TAB_TITLES[activeTab]}
+            </h2>
+            <span className="max-w-[140px] truncate text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+              {activeTemplate.name}
+            </span>
+          </div>
+          <div className="editor-scroll min-h-0 flex-1 overflow-y-auto p-3.5">
+            <InspectorPanel activeTab={activeTab} {...inspectorProps} />
+          </div>
+        </aside>
+
+        {/* Mobile Bottom Drawer */}
+        {mobileActiveTab && (
+          <div className="order-2 flex max-h-[52dvh] flex-col border-t border-[#E5E7EB] bg-white shadow-[0_-8px_24px_rgba(15,23,42,0.08)] md:hidden dark:border-[#1F2937] dark:bg-[#111827]">
+            <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#E5E7EB] px-3.5 dark:border-[#1F2937]">
+              <span className="text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
+                {TAB_TITLES[mobileActiveTab]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileActiveTab(null)}
+                aria-label="প্যানেল বন্ধ করুন"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#64748B] hover:bg-slate-100 dark:hover:bg-gray-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="editor-scroll min-h-0 flex-1 overflow-y-auto p-3">
+              <InspectorPanel activeTab={mobileActiveTab} {...inspectorProps} />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <PhotoCropModal
+        open={cropModalOpen}
+        photoSrc={snapshot.photoSrc || DEFAULT_PHOTO_SRC}
+        initialCrop={snapshot.photoCrop}
+        onApply={(crop) => {
+          commitHistory();
+          setSnapshot((prev) => ({ ...prev, photoCrop: crop }));
+          showToast(crop ? 'ছবি ক্রপ করা হয়েছে ✓' : 'ক্রপ রিসেট হয়েছে');
+        }}
+        onClose={() => setCropModalOpen(false)}
+      />
+
+      {welcomeModalNode}
+    </div>
+  );
+}

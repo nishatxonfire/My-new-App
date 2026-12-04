@@ -1,0 +1,8 @@
+{
+  "name": "Nishat Studio",
+  "description": "Nishat Studio — বাংলা ও ইংরেজি উক্তি, সংবাদ ও সোশ্যাল মিডিয়া ফটোকার্ড মেকার ও এডিটর।",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

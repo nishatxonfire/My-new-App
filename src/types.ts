@@ -1,0 +1,298 @@
+export type ViewMode = 'home' | 'templates' | 'my-work' | 'learn' | 'editor';
+
+export type EditorTab = 'text' | 'layers' | 'style' | 'photo' | 'logo' | 'template' | 'export';
+
+export type HeadlineAlign = 'left' | 'center' | 'right';
+export type LineMode = 'auto' | 'one' | 'two';
+export type QuoteMarkStyle = 'classic' | 'bold-block' | 'slash' | 'circle-badge' | 'none';
+export type PhotoStyle = 'original' | 'grayscale' | 'rim-glow' | 'duotone';
+export type LogoShape = 'original' | 'circle' | 'rounded' | 'square' | 'pill';
+export type LogoBadgeStyle = 'none' | 'white' | 'frosted' | 'auto';
+export type ExportFormat = 'png' | 'jpeg';
+export type ExportResolution = '720p' | 'hd' | '2k' | '4k';
+
+export type DecorShapeType = 'circle' | 'rect' | 'pill' | 'star' | 'ring' | 'diamond' | 'line';
+
+export type LayerId = string;
+
+export interface FontPreset {
+  id: string;
+  label: string;
+  family: string;
+  weight?: number;
+  italic?: boolean;
+  isCustom?: boolean;
+}
+
+export interface TextHighlight {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface RectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface HeadlineBox {
+  centerX: number;
+  centerY: number;
+  maxWidth: number;
+  maxHeight: number;
+  baseFontSize: number;
+  singleLineFontSize: number;
+}
+
+export interface TemplatePalette {
+  bgPrimary: string;
+  bgSecondary: string;
+  accent: string;
+  footerBg: string;
+  footerText: string;
+  badgeBg: string;
+  badgeText: string;
+  borderColor: string;
+}
+
+export interface QuoteSettings {
+  authorName: string;
+  authorTitle: string;
+  sourceText: string;
+  badgeText: string;
+  ratingText: string;
+  questionText: string;
+  questionAuthor: string;
+  questionMeta: string;
+  quoteMarkStyle: QuoteMarkStyle;
+  quoteMarkColor: string;
+  quoteMarkSizePercent: number;
+  showDecorShapes: boolean;
+  showQuoteMarks: boolean;
+  showSocialIcons: boolean;
+  photoStyle: PhotoStyle;
+  photoRimColor: string;
+  cardSurfaceColor: string;
+  authorNameColor: string;
+  authorTitleColor: string;
+}
+
+export interface SubheadingSettings {
+  text: string;
+  fontSizePercent: number;
+  color: string;
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface LogoSettings {
+  dataUrl: string;
+  scale: number;
+  x: number;
+  y: number;
+  shape: LogoShape;
+  badgeStyle: LogoBadgeStyle;
+  hideDefaultBrand: boolean;
+}
+
+export interface CustomTextItem {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  fontSize: number;
+  color: string;
+  bgColor: string;
+  fontId?: string;
+  align?: HeadlineAlign;
+}
+
+export interface ExtraImageItem {
+  id: string;
+  name: string;
+  dataUrl: string;
+  x: number;
+  y: number;
+  widthPercent: number;
+  opacity: number;
+  borderRadius: number;
+}
+
+export interface DecorShapeItem {
+  id: string;
+  name: string;
+  type: DecorShapeType;
+  x: number;
+  y: number;
+  widthPercent: number;
+  heightPercent: number;
+  fillColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  opacity: number;
+  rotation: number;
+}
+
+export interface PhotoCrop {
+  x: number; // 0..1 normalized left
+  y: number; // 0..1 normalized top
+  width: number; // 0.05..1 normalized width
+  height: number; // 0.05..1 normalized height
+}
+
+export interface PhotoTransform {
+  photoZoom: number;
+  photoPanX: number;
+  photoPanY: number;
+  photoRotation: number;
+  photoCrop: PhotoCrop | null;
+}
+
+export type TemplateStyleType =
+  | 'quote-arc-halftone'
+  | 'quote-dramatic-gradient'
+  | 'quote-dark-glass-rating'
+  | 'quote-violet-lime-card'
+  | 'quote-wave-testimonial'
+  | 'quote-neon-duotone'
+  | 'quote-book-crimson-mark'
+  | 'quote-press-halftone'
+  | 'quote-qa-split'
+  | 'quote-executive-box'
+  | 'quote-chamfer-political'
+  | 'quote-corporate-overlap'
+  | 'quote-warm-bubble'
+  | 'top-band-white-footer'
+  | 'full-bleed-gradient'
+  | 'broadcast-ticker'
+  | 'editorial-broadsheet'
+  | 'framed-bottom-box'
+  | 'quote-spotlight'
+  | 'split-header-badge'
+  | 'quote-royal-gold'
+  | 'quote-minimal-magazine'
+  | 'news-breaking-red'
+  | 'tech-cyber-spotlight'
+  | 'sports-matchday-bold'
+  | 'quote-sunset-polaroid'
+  | 'quote-auroral-glass'
+  | 'quote-duotone-ribbon'
+  | 'quote-eid-islamic-gold'
+  | 'quote-ramadan-lantern-night'
+  | 'news-magazine-vogue'
+  | 'news-live-bulletin'
+  | 'quote-collage-polaroid'
+  | 'quote-geometric-prism'
+  | 'sports-champion-gold'
+  | 'quote-minimal-signature'
+  | 'news-economy-slate'
+  | 'tech-ai-neon-mesh'
+  | 'quote-islamic-arch-dome'
+  | 'quote-cinema-film-frame'
+  | 'quote-emerald-leaf-botanical'
+  | 'news-retro-newspaper-front'
+  | 'quote-midnight-gold-luxury'
+  | 'sports-cricket-stadium-card'
+  | 'quote-gradient-duotone-split'
+  | 'news-field-reporter-live'
+  | 'news-investigative-dossier'
+  | 'news-tv-lower-third-anchor'
+  | 'news-special-correspondent'
+  | 'news-urgent-alert-crimson'
+  | 'news-national-desk-report';
+
+export interface CardTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  styleType: TemplateStyleType;
+  canvasWidth: number;
+  canvasHeight: number;
+  defaultPhotoSrc: string;
+  photoBox: RectBox;
+  headlineBox: HeadlineBox;
+  headlineAlign: HeadlineAlign;
+  defaultTextColor: string;
+  defaultHighlightColor: string;
+  kickerText: string;
+  footerCtaText: string;
+  hasWebsiteUrl: boolean;
+  websiteUrl: string;
+  palette: TemplatePalette;
+  defaultHeadline: string;
+  defaultHighlightText: string;
+  defaultFontId: string;
+  defaultQuoteSettings?: Partial<QuoteSettings>;
+}
+
+export interface CardSnapshot {
+  templateId: string;
+  projectName: string;
+  headline: string;
+  highlights: TextHighlight[];
+  lineMode: LineMode;
+  fontId: string;
+  fontSizePercent: number;
+  lineGapPercent: number;
+  textOffsetX: number;
+  textOffsetY: number;
+  textShadow: boolean;
+  textColor: string;
+  highlightColor: string;
+  headlineAlign: HeadlineAlign;
+  photoSrc: string;
+  photoOriginalSrc?: string;
+  photoDeleted: boolean;
+  photoZoom: number;
+  photoPanX: number;
+  photoPanY: number;
+  photoRotation: number;
+  photoCrop: PhotoCrop | null;
+  templatePhotoTransforms?: Record<string, PhotoTransform>;
+  websiteUrl: string;
+  dateText: string;
+  kickerText: string;
+  footerCtaText: string;
+  palette: TemplatePalette;
+  quoteSettings: QuoteSettings;
+  subheading: SubheadingSettings;
+  logoSettings: LogoSettings;
+  customTexts: CustomTextItem[];
+  extraImages: ExtraImageItem[];
+  decorShapes: DecorShapeItem[];
+  layerOrder: LayerId[];
+  layerVisibility: Record<string, boolean>;
+  layerOpacity: Record<string, number>;
+  layerLocks: Record<string, boolean>;
+}
+
+export interface SavedProject {
+  id: string;
+  name: string;
+  templateId: string;
+  createdAt: number;
+  updatedAt: number;
+  snapshot: CardSnapshot;
+}
+
+export interface SnapState {
+  isDragging: boolean;
+  snappedX: boolean;
+  snappedY: boolean;
+}
+
+export interface RenderResult {
+  canvasWidth: number;
+  canvasHeight: number;
+  textHitBox: RectBox;
+  photoHitBox: RectBox;
+  logoHitBox: RectBox | null;
+  subheadingHitBox: RectBox | null;
+  customTextHitBoxes: Array<{ id: string; box: RectBox }>;
+  extraImageHitBoxes: Array<{ id: string; box: RectBox }>;
+  decorShapeHitBoxes: Array<{ id: string; box: RectBox }>;
+}
