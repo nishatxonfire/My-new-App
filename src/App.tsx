@@ -19,19 +19,26 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { CustomTemplateModal } from './components/CustomTemplateModal';
 import { EditorSidebar } from './components/EditorSidebar';
 import { EditorTopBar } from './components/EditorTopBar';
 import { InspectorPanel, type InspectorPanelProps } from './components/InspectorPanel';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PhotoCropModal } from './components/PhotoCropModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { TemplatePreviewModal } from './components/TemplatePreviewModal';
+import { ToastContainer } from './components/ToastContainer';
 import { WelcomeModal } from './components/WelcomeModal';
 import {
   BASE_LAYER_ORDER,
   BUILTIN_FONTS,
+  CARD_TEMPLATES,
   DEFAULT_PHOTO_SRC,
+  DEFAULT_WATERMARK_SETTINGS,
   buildQuoteSettings,
   createDefaultProjects,
   createSnapshotFromTemplate,
+  deepCloneSnapshot,
   getExportDimensions,
   getTemplateById,
   toBengaliNumber,
@@ -39,13 +46,14 @@ import {
 import { HomePage } from './pages/HomePage';
 import { LearnPage } from './pages/LearnPage';
 import { MyWorkPage } from './pages/MyWorkPage';
-import { TemplatesPage } from './pages/TemplatesPage';
+import { TemplatesPage, type TemplateSortMode } from './pages/TemplatesPage';
 import type {
   CardSnapshot,
   CardTemplate,
   CustomTextItem,
   DecorShapeItem,
   DecorShapeType,
+  DownloadHistoryItem,
   EditorTab,
   ExportFormat,
   ExportResolution,
@@ -56,6 +64,8 @@ import type {
   RenderResult,
   SavedProject,
   SnapState,
+  ToastItem,
+  ToastVariant,
   ViewMode,
 } from './types';
 import {
@@ -65,9 +75,19 @@ import {
   triggerAndroidSafeDownload,
   waitForImageReady,
 } from './utils/canvasRenderer';
+import { validateAndReadImageFile, validateFontFile } from './utils/security';
+import {
+  registerSiteVisit,
+  trackTemplateDownload,
+  type SiteAnalyticsStats,
+} from './utils/analyticsClient';
 
 const STORAGE_PROJECTS_KEY = 'nishat-studio-projects-v1';
 const STORAGE_ACTIVE_KEY = 'nishat-studio-active-project-v1';
+const STORAGE_CUSTOM_TEMPLATES_KEY = 'nishat-studio-custom-templates-v1';
+const STORAGE_FAVORITES_TPL_KEY = 'nishat-studio-favorite-templates-v1';
+const STORAGE_DOWNLOAD_HISTORY_KEY = 'nishat-studio-download-history-v1';
+const STORAGE_WELCOME_DISMISSED_KEY = 'nishat-studio-welcome-dismissed-v1';
 const LEGACY_PROJECTS_KEY = 'mxb-photocard-projects-v2';
 const LEGACY_ACTIVE_KEY = 'mxb-photocard-active-project-v2';
 const THEME_KEY = 'nishat-studio-theme';
@@ -123,19 +143,25 @@ function sanitizePhotoSrc(src: string | undefined): string {
   return src;
 }
 
-function normalizeSnapshot(raw: Partial<CardSnapshot> | undefined): CardSnapshot {
+function normalizeSnapshot(
+  raw: Partial<CardSnapshot> | undefined,
+  customTemplates: CardTemplate[] = [],
+): CardSnapshot {
   const isLegacyArc = raw?.templateId === 'quote-arc-halftone';
-  const tpl = getTemplateById(!raw?.templateId || isLegacyArc ? 'quote-corporate-overlap' : raw.templateId);
+  const tpl = getTemplateById(
+    !raw?.templateId || isLegacyArc ? 'quote-corporate-overlap' : raw.templateId,
+    customTemplates,
+  );
   const base = createSnapshotFromTemplate(tpl);
 
   if (!raw || isLegacyArc) {
-    return {
+    return deepCloneSnapshot({
       ...base,
       photoSrc: sanitizePhotoSrc(raw?.photoSrc),
-    };
+    });
   }
 
-  return {
+  return deepCloneSnapshot({
     ...base,
     ...raw,
     templateId: tpl.id,
@@ -145,9 +171,20 @@ function normalizeSnapshot(raw: Partial<CardSnapshot> | undefined): CardSnapshot
     quoteSettings: { ...base.quoteSettings, ...(raw.quoteSettings || {}) },
     subheading: { ...base.subheading, ...(raw.subheading || {}) },
     logoSettings: { ...base.logoSettings, ...(raw.logoSettings || {}) },
+    watermark: { ...DEFAULT_WATERMARK_SETTINGS, ...(raw.watermark || {}) },
     photoSrc: sanitizePhotoSrc(raw.photoSrc),
     photoRotation: typeof raw.photoRotation === 'number' ? raw.photoRotation : 0,
     photoCrop: raw.photoCrop ?? null,
+    photoBrightness: typeof raw.photoBrightness === 'number' ? raw.photoBrightness : 100,
+    photoContrast: typeof raw.photoContrast === 'number' ? raw.photoContrast : 100,
+    photoSaturation: typeof raw.photoSaturation === 'number' ? raw.photoSaturation : 100,
+    photoBorderWidth: typeof raw.photoBorderWidth === 'number' ? raw.photoBorderWidth : 0,
+    photoBorderColor: raw.photoBorderColor || '#ffffff',
+    photoCornerRadius: typeof raw.photoCornerRadius === 'number' ? raw.photoCornerRadius : 0,
+    backgroundImageSrc: raw.backgroundImageSrc || '',
+    backgroundColorOverride: raw.backgroundColorOverride || '',
+    headlineStrokeWidth: typeof raw.headlineStrokeWidth === 'number' ? raw.headlineStrokeWidth : 0,
+    headlineStrokeColor: raw.headlineStrokeColor || '#000000',
     templatePhotoTransforms:
       raw.templatePhotoTransforms && typeof raw.templatePhotoTransforms === 'object'
         ? raw.templatePhotoTransforms
@@ -155,17 +192,50 @@ function normalizeSnapshot(raw: Partial<CardSnapshot> | undefined): CardSnapshot
     decorShapes: Array.isArray(raw.decorShapes) ? raw.decorShapes : [],
     customTexts: Array.isArray(raw.customTexts) ? raw.customTexts : [],
     extraImages: Array.isArray(raw.extraImages) ? raw.extraImages : [],
-  };
+  });
 }
 
-function loadSavedProjects(): SavedProject[] {
+function loadCustomTemplates(): CardTemplate[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_CUSTOM_TEMPLATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadFavoriteTemplateIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_FAVORITES_TPL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadDownloadHistory(): DownloadHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_DOWNLOAD_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadSavedProjects(customTemplates: CardTemplate[] = []): SavedProject[] {
   try {
     const rawJson = localStorage.getItem(STORAGE_PROJECTS_KEY) ?? localStorage.getItem(LEGACY_PROJECTS_KEY);
     if (!rawJson) return createDefaultProjects();
     const parsed = JSON.parse(rawJson);
     if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultProjects();
     return parsed.map((proj: SavedProject) => {
-      const snap = normalizeSnapshot(proj.snapshot);
+      const snap = normalizeSnapshot(proj.snapshot, customTemplates);
       return {
         ...proj,
         templateId: snap.templateId,
@@ -194,18 +264,112 @@ function hitTestBox(x: number, y: number, box: RectBox | null | undefined): bool
   return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
 }
 
+const VALID_VIEWS: ViewMode[] = ['home', 'templates', 'editor', 'my-work', 'learn'];
+
+interface RouteState {
+  view: ViewMode;
+  returnView: ViewMode;
+  galleryCategory: string;
+  homeCategory: string;
+  previewTemplateId: string | null;
+  __idx?: number;
+}
+
+function readInitialRouteFromHash(): RouteState {
+  try {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (!hash) {
+      return {
+        view: 'home',
+        returnView: 'templates',
+        galleryCategory: 'সব',
+        homeCategory: 'সব',
+        previewTemplateId: null,
+      };
+    }
+    const params = new URLSearchParams(hash);
+    const rawView = params.get('view') as ViewMode | null;
+    const view: ViewMode = rawView && VALID_VIEWS.includes(rawView) ? rawView : 'home';
+    const rawRet = params.get('ret') as ViewMode | null;
+    const returnView: ViewMode =
+      rawRet && VALID_VIEWS.includes(rawRet) && rawRet !== 'editor' ? rawRet : 'templates';
+    const galleryCategory = params.get('cat') || 'সব';
+    const homeCategory = params.get('hcat') || 'সব';
+    return {
+      view,
+      returnView,
+      galleryCategory,
+      homeCategory,
+      previewTemplateId: null,
+    };
+  } catch {
+    return {
+      view: 'home',
+      returnView: 'templates',
+      galleryCategory: 'সব',
+      homeCategory: 'সব',
+      previewTemplateId: null,
+    };
+  }
+}
+
+function buildHashFromRoute(r: RouteState): string {
+  const params = new URLSearchParams();
+  if (r.view !== 'home') {
+    params.set('view', r.view);
+  }
+  if (r.view === 'editor' && r.returnView && r.returnView !== 'templates') {
+    params.set('ret', r.returnView);
+  }
+  if (r.galleryCategory && r.galleryCategory !== 'সব') {
+    params.set('cat', r.galleryCategory);
+  }
+  if (r.homeCategory && r.homeCategory !== 'সব') {
+    params.set('hcat', r.homeCategory);
+  }
+  const qs = params.toString();
+  return qs ? `#${qs}` : `${window.location.pathname}${window.location.search}`;
+}
+
 export default function App() {
+  const [customTemplates, setCustomTemplates] = useState<CardTemplate[]>(() => loadCustomTemplates());
+  const [favoriteTemplateIds, setFavoriteTemplateIds] = useState<string[]>(() => loadFavoriteTemplateIds());
+  const [downloadHistory, setDownloadHistory] = useState<DownloadHistoryItem[]>(() => loadDownloadHistory());
+
   const [initialStore] = useState(() => {
-    const list = loadSavedProjects();
+    const custom = loadCustomTemplates();
+    const list = loadSavedProjects(custom);
     const activeId = loadInitialActiveId(list);
     const found = list.find((p) => p.id === activeId) ?? list[0];
-    return { list, activeId, snapshot: found.snapshot };
+    return { list, activeId, snapshot: deepCloneSnapshot(found.snapshot) };
   });
   const [projects, setProjects] = useState<SavedProject[]>(initialStore.list);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialStore.activeId);
   const [snapshot, setSnapshot] = useState<CardSnapshot>(initialStore.snapshot);
 
-  const [currentView, setCurrentView] = useState<ViewMode>('home');
+  const [initialRoute] = useState<RouteState>(() => readInitialRouteFromHash());
+  const [currentView, setCurrentView] = useState<ViewMode>(initialRoute.view);
+  const [editorReturnView, setEditorReturnView] = useState<ViewMode>(initialRoute.returnView);
+  const [galleryCategoryFilter, setGalleryCategoryFilter] = useState<string>(initialRoute.galleryCategory);
+  const [gallerySearchQuery, setGallerySearchQuery] = useState<string>('');
+  const [gallerySortBy, setGallerySortBy] = useState<TemplateSortMode>('default');
+  const [galleryVisibleCount, setGalleryVisibleCount] = useState<number>(24);
+  const [homeCategoryFilter, setHomeCategoryFilter] = useState<string>(initialRoute.homeCategory);
+  const [homeSearchQuery, setHomeSearchQuery] = useState<string>('');
+  const [previewTemplate, setPreviewTemplate] = useState<CardTemplate | null>(null);
+  const [customCreatorOpen, setCustomCreatorOpen] = useState(false);
+
+  const historyIdxRef = useRef<number>(0);
+  const scrollMemoryRef = useRef<Record<string, number>>({});
+  const routeRef = useRef<RouteState>(initialRoute);
+  routeRef.current = {
+    view: currentView,
+    returnView: editorReturnView,
+    galleryCategory: galleryCategoryFilter,
+    homeCategory: homeCategoryFilter,
+    previewTemplateId: previewTemplate?.id ?? null,
+  };
+
   const [customFonts, setCustomFonts] = useState<FontPreset[]>([]);
   const [fontRefreshTick, setFontRefreshTick] = useState(0);
   const [undoStack, setUndoStack] = useState<CardSnapshot[]>([]);
@@ -222,6 +386,8 @@ export default function App() {
   const [exportResolution, setExportResolution] = useState<ExportResolution>('hd');
   const [exportQuality, setExportQuality] = useState(95);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadStage, setDownloadStage] = useState('');
   const [downloadDone, setDownloadDone] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
@@ -237,8 +403,20 @@ export default function App() {
   const [isDragOverFile, setIsDragOverFile] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [cropModalOpen, setCropModalOpen] = useState(false);
-  const [welcomeOpen, setWelcomeOpen] = useState(true);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_WELCOME_DISMISSED_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [siteStats, setSiteStats] = useState<SiteAnalyticsStats>({
+    uniqueVisitors: 0,
+    totalVisits: 0,
+    totalDownloads: 0,
+    downloadsByTemplate: {},
+  });
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -251,6 +429,7 @@ export default function App() {
   const [defaultPhotoImg, setDefaultPhotoImg] = useState<HTMLImageElement | null>(null);
   const [activePhotoImg, setActivePhotoImg] = useState<HTMLImageElement | null>(null);
   const [logoImg, setLogoImg] = useState<HTMLImageElement | null>(null);
+  const [backgroundImg, setBackgroundImg] = useState<HTMLImageElement | null>(null);
   const [extraImageEls, setExtraImageEls] = useState<Record<string, HTMLImageElement>>({});
   const [snapState, setSnapState] = useState<SnapState>({
     isDragging: false,
@@ -262,11 +441,11 @@ export default function App() {
   const stageContainerRef = useRef<HTMLElement | null>(null);
   const renderResultRef = useRef<RenderResult | null>(null);
   const outlineTimerRef = useRef<number | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const dragEnterCounterRef = useRef(0);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const backgroundInputRef = useRef<HTMLInputElement | null>(null);
   const extraImageInputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -335,12 +514,21 @@ export default function App() {
     initPanY: 0,
   });
 
-  const activeTemplate = useMemo(() => getTemplateById(snapshot.templateId), [snapshot.templateId]);
+  const activeTemplate = useMemo(
+    () => getTemplateById(snapshot.templateId, customTemplates),
+    [snapshot.templateId, customTemplates],
+  );
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2400);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback((message: string, type: ToastVariant = 'success') => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3000);
   }, []);
 
   const flashOutline = useCallback((layerId: LayerId) => {
@@ -365,6 +553,196 @@ export default function App() {
       document.fonts.ready.then(() => setFontRefreshTick((n) => n + 1));
     }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    registerSiteVisit().then((stats) => {
+      if (active && stats) setSiteStats(stats);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const customTemplatesRef = useRef(customTemplates);
+  customTemplatesRef.current = customTemplates;
+
+  useEffect(() => {
+    const startRoute: RouteState = {
+      ...routeRef.current,
+      __idx: 0,
+    };
+    try {
+      window.history.replaceState(startRoute, '', buildHashFromRoute(startRoute));
+    } catch {
+      // ignore history errors
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      const state = (event.state as RouteState | null) ?? readInitialRouteFromHash();
+      const idx = typeof state.__idx === 'number' ? state.__idx : 0;
+      historyIdxRef.current = idx;
+
+      const nextView = VALID_VIEWS.includes(state.view) ? state.view : 'home';
+      const nextReturn =
+        state.returnView && VALID_VIEWS.includes(state.returnView) && state.returnView !== 'editor'
+          ? state.returnView
+          : 'templates';
+      const nextGalleryCat = state.galleryCategory || 'সব';
+      const nextHomeCat = state.homeCategory || 'সব';
+
+      setCurrentView(nextView);
+      setEditorReturnView(nextReturn);
+      setGalleryCategoryFilter(nextGalleryCat);
+      setHomeCategoryFilter(nextHomeCat);
+
+      if (state.previewTemplateId) {
+        const allTpls = [...customTemplatesRef.current, ...CARD_TEMPLATES];
+        const found = allTpls.find((t) => t.id === state.previewTemplateId) ?? null;
+        setPreviewTemplate(found);
+      } else {
+        setPreviewTemplate(null);
+      }
+
+      if (nextView !== 'editor') {
+        const savedY = scrollMemoryRef.current[nextView] ?? 0;
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: savedY, behavior: 'auto' });
+        });
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = useCallback(
+    (
+      nextView: ViewMode,
+      overrides?: Partial<RouteState>,
+      historyMode: 'push' | 'replace' = 'push',
+    ) => {
+      const prev = routeRef.current;
+      if (prev.view !== 'editor') {
+        scrollMemoryRef.current[prev.view] = window.scrollY;
+      }
+
+      const nextReturn =
+        overrides?.returnView ??
+        (nextView === 'editor' && prev.view !== 'editor' ? prev.view : prev.returnView);
+      const nextGalleryCat = overrides?.galleryCategory ?? prev.galleryCategory;
+      const nextHomeCat = overrides?.homeCategory ?? prev.homeCategory;
+      const nextPreviewId =
+        overrides && 'previewTemplateId' in overrides ? overrides.previewTemplateId ?? null : null;
+
+      setCurrentView(nextView);
+      setEditorReturnView(nextReturn);
+      if (overrides?.galleryCategory !== undefined) {
+        setGalleryCategoryFilter(nextGalleryCat);
+      }
+      if (overrides?.homeCategory !== undefined) {
+        setHomeCategoryFilter(nextHomeCat);
+      }
+      if (!nextPreviewId) {
+        setPreviewTemplate(null);
+      }
+
+      const nextIdx =
+        historyMode === 'push' ? historyIdxRef.current + 1 : historyIdxRef.current;
+      historyIdxRef.current = nextIdx;
+
+      const nextRoute: RouteState = {
+        view: nextView,
+        returnView: nextReturn,
+        galleryCategory: nextGalleryCat,
+        homeCategory: nextHomeCat,
+        previewTemplateId: nextPreviewId,
+        __idx: nextIdx,
+      };
+
+      try {
+        if (historyMode === 'replace') {
+          window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
+        } else {
+          window.history.pushState(nextRoute, '', buildHashFromRoute(nextRoute));
+        }
+      } catch {
+        // ignore history errors
+      }
+
+      if (nextView !== prev.view) {
+        const restoreY = nextView === 'editor' ? 0 : (scrollMemoryRef.current[nextView] ?? 0);
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: restoreY, behavior: 'auto' });
+        });
+      }
+    },
+    [],
+  );
+
+  const handleChangeGalleryCategory = useCallback((cat: string) => {
+    setGalleryCategoryFilter(cat);
+    setGalleryVisibleCount(24);
+    const nextRoute: RouteState = {
+      ...routeRef.current,
+      galleryCategory: cat,
+      __idx: historyIdxRef.current,
+    };
+    try {
+      window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeHomeCategory = useCallback((cat: string) => {
+    setHomeCategoryFilter(cat);
+    const nextRoute: RouteState = {
+      ...routeRef.current,
+      homeCategory: cat,
+      __idx: historyIdxRef.current,
+    };
+    try {
+      window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleOpenPreview = useCallback((tpl: CardTemplate) => {
+    setPreviewTemplate(tpl);
+    const nextIdx = historyIdxRef.current + 1;
+    historyIdxRef.current = nextIdx;
+    const nextRoute: RouteState = {
+      ...routeRef.current,
+      previewTemplateId: tpl.id,
+      __idx: nextIdx,
+    };
+    try {
+      window.history.pushState(nextRoute, '', buildHashFromRoute(nextRoute));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleClosePreview = useCallback(() => {
+    const curState = window.history.state as RouteState | null;
+    if (curState?.previewTemplateId && historyIdxRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    setPreviewTemplate(null);
+  }, []);
+
+  const handleExitEditor = useCallback(() => {
+    const curState = window.history.state as RouteState | null;
+    if (historyIdxRef.current > 0 && curState?.view === 'editor') {
+      window.history.back();
+      return;
+    }
+    const target = editorReturnView === 'editor' ? 'templates' : editorReturnView;
+    navigateTo(target, undefined, 'replace');
+  }, [editorReturnView, navigateTo]);
 
   useEffect(() => {
     let cancelled = false;
@@ -427,6 +805,26 @@ export default function App() {
   }, [snapshot.logoSettings.dataUrl]);
 
   useEffect(() => {
+    if (!snapshot.backgroundImageSrc) {
+      setBackgroundImg((prev) => (prev === null ? prev : null));
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setBackgroundImg(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setBackgroundImg((prev) => (prev === null ? prev : null));
+    };
+    img.src = snapshot.backgroundImageSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot.backgroundImageSrc]);
+
+  useEffect(() => {
     let cancelled = false;
     const validIds = new Set(snapshot.extraImages.map((img) => img.id));
 
@@ -479,6 +877,30 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [projects, activeProjectId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CUSTOM_TEMPLATES_KEY, JSON.stringify(customTemplates));
+    } catch {
+      // ignore
+    }
+  }, [customTemplates]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_FAVORITES_TPL_KEY, JSON.stringify(favoriteTemplateIds));
+    } catch {
+      // ignore
+    }
+  }, [favoriteTemplateIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_DOWNLOAD_HISTORY_KEY, JSON.stringify(downloadHistory));
+    } catch {
+      // ignore
+    }
+  }, [downloadHistory]);
 
   useEffect(() => {
     if (!hasMountedAutoSaveRef.current) {
@@ -579,7 +1001,7 @@ export default function App() {
       const found = projects.find((p) => p.id === id);
       if (!found) return;
       setActiveProjectId(found.id);
-      setSnapshot(normalizeSnapshot(found.snapshot));
+      setSnapshot(deepCloneSnapshot(normalizeSnapshot(found.snapshot, customTemplates)));
       setUndoStack([]);
       setRedoStack([]);
       setSelectedLayerId('headline');
@@ -590,33 +1012,27 @@ export default function App() {
       setStageZoomPercent(100);
       setStagePanX(0);
       setStagePanY(0);
-      setCurrentView('editor');
+      const returnTarget = routeRef.current.view !== 'editor' ? routeRef.current.view : editorReturnView;
+      navigateTo('editor', { returnView: returnTarget });
     },
-    [projects],
+    [projects, customTemplates, editorReturnView, navigateTo],
   );
 
   const handleUseTemplate = useCallback(
     (tpl: CardTemplate) => {
-      // Preserve only the user's custom uploaded photo file when opening a template;
-      // always start each template with centered default photo framing so moving a photo in one template never shifts others.
-      const preservePhoto =
-        snapshot.photoSrc && snapshot.photoSrc !== DEFAULT_PHOTO_SRC && !snapshot.photoDeleted;
-      const newSnap = createSnapshotFromTemplate(
-        tpl,
-        preservePhoto
-          ? {
-              photoSrc: snapshot.photoSrc,
-              photoOriginalSrc: snapshot.photoOriginalSrc,
-            }
-          : undefined,
-      );
+      // Each new template/project starts completely isolated with its own default photo and settings
+      // so changing the picture in one card never modifies default photos in other templates or projects.
+      const newSnap = createSnapshotFromTemplate(tpl);
+      const curState = window.history.state as RouteState | null;
+      const replacePreview = Boolean(curState?.previewTemplateId);
+      const returnTarget = routeRef.current.view !== 'editor' ? routeRef.current.view : editorReturnView;
 
       if (projects.length >= 50) {
         setSnapshot(newSnap);
         setUndoStack([]);
         setRedoStack([]);
-        setCurrentView('editor');
-        showToast('৫০টি প্রজেক্ট পূর্ণ — বর্তমান এডিটরে টেমপ্লেট খোলা হয়েছে');
+        navigateTo('editor', { returnView: returnTarget, previewTemplateId: null }, replacePreview ? 'replace' : 'push');
+        showToast('৫০টি প্রজেক্ট পূর্ণ — বর্তমান এডিটরে টেমপ্লেট খোলা হয়েছে', 'info');
         return;
       }
 
@@ -628,7 +1044,7 @@ export default function App() {
         templateId: tpl.id,
         createdAt: now,
         updatedAt: now,
-        snapshot: newSnap,
+        snapshot: deepCloneSnapshot(newSnap),
       };
       setProjects((prev) => [newProj, ...prev]);
       setActiveProjectId(newId);
@@ -643,16 +1059,16 @@ export default function App() {
       setStageZoomPercent(100);
       setStagePanX(0);
       setStagePanY(0);
-      setCurrentView('editor');
+      navigateTo('editor', { returnView: returnTarget, previewTemplateId: null }, replacePreview ? 'replace' : 'push');
     },
-    [projects.length, snapshot.photoSrc, snapshot.photoOriginalSrc, snapshot.photoDeleted, showToast],
+    [projects.length, editorReturnView, navigateTo, showToast],
   );
 
   const handleSwitchTemplateInEditor = useCallback(
     (tpl: CardTemplate) => {
       if (tpl.id === snapshot.templateId) return;
       commitHistory();
-      const prevTpl = getTemplateById(snapshot.templateId);
+      const prevTpl = getTemplateById(snapshot.templateId, customTemplates);
       const nextQuote = buildQuoteSettings(tpl);
       const keepHeadline =
         snapshot.headline.trim() !== prevTpl.defaultHeadline.trim() && snapshot.headline.trim().length > 0;
@@ -756,17 +1172,58 @@ export default function App() {
       if (!source) return;
       const now = Date.now();
       const copyName = `${source.name} (কপি)`;
+      const clonedSnap = deepCloneSnapshot(source.snapshot);
+      clonedSnap.projectName = copyName;
       const copy: SavedProject = {
         ...source,
         id: `proj-${now}-${Math.random().toString(36).slice(2, 6)}`,
         name: copyName,
         createdAt: now,
         updatedAt: now,
-        snapshot: { ...source.snapshot, projectName: copyName },
+        snapshot: clonedSnap,
       };
       setProjects((prev) => [copy, ...prev]);
+      showToast('প্রজেক্ট ডুপ্লিকেট করা হয়েছে ✓');
     },
-    [projects],
+    [projects, showToast],
+  );
+
+  const handleToggleFavoriteProject = useCallback((id: string) => {
+    setProjects((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, isFavorite: !p.isFavorite } : p)),
+    );
+  }, []);
+
+  const handleToggleFavoriteTemplate = useCallback(
+    (templateId: string) => {
+      setFavoriteTemplateIds((prev) => {
+        const exists = prev.includes(templateId);
+        showToast(
+          exists ? 'ফেভারিট তালিকা থেকে সরানো হয়েছে' : 'টেমপ্লেট ফেভারিটে সংরক্ষিত হয়েছে ✓',
+          exists ? 'info' : 'success',
+        );
+        return exists ? prev.filter((id) => id !== templateId) : [templateId, ...prev];
+      });
+    },
+    [showToast],
+  );
+
+  const handleSaveCustomTemplate = useCallback(
+    (tpl: CardTemplate) => {
+      setCustomTemplates((prev) => [tpl, ...prev]);
+      showToast(`“${tpl.name}” কাস্টম টেমপ্লেট হিসেবে সংরক্ষিত হয়েছে ✓`);
+      handleUseTemplate(tpl);
+    },
+    [handleUseTemplate, showToast],
+  );
+
+  const handleDeleteCustomTemplate = useCallback(
+    (templateId: string) => {
+      setCustomTemplates((prev) => prev.filter((t) => t.id !== templateId));
+      setFavoriteTemplateIds((prev) => prev.filter((id) => id !== templateId));
+      showToast('কাস্টম টেমপ্লেট মুছে ফেলা হয়েছে', 'info');
+    },
+    [showToast],
   );
 
   const handleDeleteProject = useCallback(
@@ -776,18 +1233,19 @@ export default function App() {
         if (remaining.length > 0) {
           setProjects(remaining);
           setActiveProjectId(remaining[0].id);
-          setSnapshot(normalizeSnapshot(remaining[0].snapshot));
+          setSnapshot(deepCloneSnapshot(normalizeSnapshot(remaining[0].snapshot, customTemplates)));
         } else {
           const fallback = createDefaultProjects()[0];
           setProjects([fallback]);
           setActiveProjectId(fallback.id);
-          setSnapshot(fallback.snapshot);
+          setSnapshot(deepCloneSnapshot(fallback.snapshot));
         }
       } else {
         setProjects(remaining);
       }
+      showToast('প্রজেক্ট মুছে ফেলা হয়েছে', 'info');
     },
-    [projects, activeProjectId],
+    [projects, activeProjectId, customTemplates, showToast],
   );
 
   // Render live canvas preview
@@ -808,6 +1266,8 @@ export default function App() {
       footerCtaText: snapshot.footerCtaText,
       photoImg: activePhotoImg,
       logoImg,
+      backgroundImg,
+      backgroundColorOverride: snapshot.backgroundColorOverride,
       headline: snapshot.headline,
       highlights: snapshot.highlights,
       lineMode: snapshot.lineMode,
@@ -821,15 +1281,26 @@ export default function App() {
       textColor: snapshot.textColor,
       highlightColor: snapshot.highlightColor,
       headlineAlign: snapshot.headlineAlign,
+      headlineBold: snapshot.headlineBold,
+      headlineItalic: snapshot.headlineItalic,
+      headlineStrokeWidth: snapshot.headlineStrokeWidth,
+      headlineStrokeColor: snapshot.headlineStrokeColor,
       photoZoom: snapshot.photoZoom,
       photoPanX: snapshot.photoPanX,
       photoPanY: snapshot.photoPanY,
       photoRotation: snapshot.photoRotation,
       photoCrop: snapshot.photoCrop,
+      photoBrightness: snapshot.photoBrightness,
+      photoContrast: snapshot.photoContrast,
+      photoSaturation: snapshot.photoSaturation,
+      photoBorderWidth: snapshot.photoBorderWidth,
+      photoBorderColor: snapshot.photoBorderColor,
+      photoCornerRadius: snapshot.photoCornerRadius,
       photoDeleted: snapshot.photoDeleted,
       quoteSettings: snapshot.quoteSettings,
       subheading: snapshot.subheading,
       logoSettings: snapshot.logoSettings,
+      watermark: snapshot.watermark,
       customTexts: snapshot.customTexts,
       activeCustomTextId,
       extraImages: snapshot.extraImages,
@@ -851,6 +1322,7 @@ export default function App() {
     snapshot,
     activePhotoImg,
     logoImg,
+    backgroundImg,
     extraImageEls,
     activeFont,
     allFonts,
@@ -877,6 +1349,7 @@ export default function App() {
       await Promise.all([
         waitForImageReady(activePhotoImg),
         waitForImageReady(logoImg),
+        waitForImageReady(backgroundImg),
         ...Object.values(extraImageEls).map((el) => waitForImageReady(el)),
       ]);
 
@@ -905,6 +1378,8 @@ export default function App() {
         footerCtaText: snapshot.footerCtaText,
         photoImg: activePhotoImg,
         logoImg,
+        backgroundImg,
+        backgroundColorOverride: snapshot.backgroundColorOverride,
         headline: snapshot.headline,
         highlights: snapshot.highlights,
         lineMode: snapshot.lineMode,
@@ -918,15 +1393,26 @@ export default function App() {
         textColor: snapshot.textColor,
         highlightColor: snapshot.highlightColor,
         headlineAlign: snapshot.headlineAlign,
+        headlineBold: snapshot.headlineBold,
+        headlineItalic: snapshot.headlineItalic,
+        headlineStrokeWidth: snapshot.headlineStrokeWidth,
+        headlineStrokeColor: snapshot.headlineStrokeColor,
         photoZoom: snapshot.photoZoom,
         photoPanX: snapshot.photoPanX,
         photoPanY: snapshot.photoPanY,
         photoRotation: snapshot.photoRotation,
         photoCrop: snapshot.photoCrop,
+        photoBrightness: snapshot.photoBrightness,
+        photoContrast: snapshot.photoContrast,
+        photoSaturation: snapshot.photoSaturation,
+        photoBorderWidth: snapshot.photoBorderWidth,
+        photoBorderColor: snapshot.photoBorderColor,
+        photoCornerRadius: snapshot.photoCornerRadius,
         photoDeleted: snapshot.photoDeleted,
         quoteSettings: snapshot.quoteSettings,
         subheading: snapshot.subheading,
         logoSettings: snapshot.logoSettings,
+        watermark: snapshot.watermark,
         customTexts: snapshot.customTexts,
         activeCustomTextId: null,
         extraImages: snapshot.extraImages,
@@ -954,6 +1440,7 @@ export default function App() {
       snapshot,
       activePhotoImg,
       logoImg,
+      backgroundImg,
       extraImageEls,
       activeFont,
       allFonts,
@@ -966,12 +1453,22 @@ export default function App() {
   const handleDownload = useCallback(async () => {
     if (isDownloading) return;
     setIsDownloading(true);
+    setDownloadProgress(15);
+    setDownloadStage('ফন্ট ও ছবি প্রস্তুত হচ্ছে...');
     try {
+      await new Promise((r) => window.setTimeout(r, 70));
+      setDownloadProgress(45);
+      setDownloadStage(`${exportResolution.toUpperCase()} ক্যানভাস রেন্ডারিং...`);
+
       const canvas = await buildExportCanvas(exportFormat);
       if (!canvas) {
-        showToast('ডাউনলোড প্রস্তুত করা যায়নি');
+        showToast('ডাউনলোড প্রস্তুত করা যায়নি', 'error');
         return;
       }
+
+      setDownloadProgress(78);
+      setDownloadStage('হাই-কোয়ালিটি ফাইল তৈরি হচ্ছে...');
+
       const mimeType = exportFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
       const ext = exportFormat === 'jpeg' ? 'jpg' : 'png';
       const quality = Math.max(0.6, Math.min(1, exportQuality / 100));
@@ -982,16 +1479,77 @@ export default function App() {
           .replace(/\s+/g, '-') || 'nishat-studio-card';
       const filename = `${safeName}-${exportResolution}-${Date.now()}.${ext}`;
       const blob = await exportCanvasToBlob(canvas, mimeType, quality);
+
+      setDownloadProgress(96);
+      setDownloadStage('ফাইল সেভ হচ্ছে...');
       triggerAndroidSafeDownload(blob, filename);
+
+      // Save thumbnail + history record
+      let thumb = '';
+      try {
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = 160;
+        thumbCanvas.height = Math.max(90, Math.round(160 * (canvas.height / Math.max(1, canvas.width))));
+        const tCtx = thumbCanvas.getContext('2d');
+        if (tCtx) {
+          tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+          thumb = thumbCanvas.toDataURL('image/jpeg', 0.55);
+        }
+      } catch {
+        thumb = '';
+      }
+
+      const historyEntry: DownloadHistoryItem = {
+        id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: activeProjectId,
+        projectName: snapshot.projectName,
+        templateId: activeTemplate.id,
+        templateName: activeTemplate.name,
+        format: exportFormat,
+        resolution: exportResolution,
+        timestamp: Date.now(),
+        thumbnailDataUrl: thumb || undefined,
+      };
+      setDownloadHistory((prev) => [historyEntry, ...prev].slice(0, 30));
+
+      // Record download on server & update local count immediately
+      setSiteStats((prev) => ({
+        ...prev,
+        totalDownloads: prev.totalDownloads + 1,
+        downloadsByTemplate: {
+          ...prev.downloadsByTemplate,
+          [activeTemplate.id]: (prev.downloadsByTemplate[activeTemplate.id] ?? 0) + 1,
+        },
+      }));
+      void trackTemplateDownload(activeTemplate.id).then((stats) => {
+        if (stats) setSiteStats(stats);
+      });
+
+      setDownloadProgress(100);
       setDownloadDone(true);
       showToast(`${exportResolution.toUpperCase()} ${ext.toUpperCase()} ডাউনলোড হয়েছে ✓`);
       window.setTimeout(() => setDownloadDone(false), 2200);
     } catch {
-      showToast('ডাউনলোড ব্যর্থ হয়েছে, আবার চেষ্টা করুন');
+      showToast('ডাউনলোড ব্যর্থ হয়েছে, আবার চেষ্টা করুন', 'error');
     } finally {
       setIsDownloading(false);
+      window.setTimeout(() => {
+        setDownloadProgress(0);
+        setDownloadStage('');
+      }, 300);
     }
-  }, [isDownloading, buildExportCanvas, exportFormat, exportResolution, exportQuality, snapshot.projectName, showToast]);
+  }, [
+    isDownloading,
+    buildExportCanvas,
+    exportFormat,
+    exportResolution,
+    exportQuality,
+    snapshot.projectName,
+    activeProjectId,
+    activeTemplate.id,
+    activeTemplate.name,
+    showToast,
+  ]);
 
   const handleCopyImage = useCallback(async () => {
     const canvas = await buildExportCanvas('png');
@@ -999,7 +1557,7 @@ export default function App() {
     try {
       const blob = await exportCanvasToBlob(canvas, 'image/png', 1);
       if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
-        showToast('ব্রাউজার ক্লিপবোর্ড কপি সমর্থন করে না');
+        showToast('ব্রাউজার ক্লিপবোর্ড কপি সমর্থন করে না', 'error');
         return;
       }
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
@@ -1007,41 +1565,43 @@ export default function App() {
       showToast('ছবি ক্লিপবোর্ডে কপি হয়েছে ✓');
       window.setTimeout(() => setCopyDone(false), 2200);
     } catch {
-      showToast('কপি করা যায়নি, ডাউনলোড বাটন ব্যবহার করুন');
+      showToast('কপি করা যায়নি, ডাউনলোড বাটন ব্যবহার করুন', 'error');
     }
   }, [buildExportCanvas, showToast]);
 
   const addExtraImageFile = useCallback(
-    (file: File, coords?: { x: number; y: number }) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result !== 'string') return;
-        const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const item: ExtraImageItem = {
-          id,
-          name: file.name || 'পেস্ট করা ছবি',
-          dataUrl: reader.result,
-          x: coords ? Math.max(0.08, Math.min(0.92, coords.x)) : 0.5,
-          y: coords ? Math.max(0.08, Math.min(0.92, coords.y)) : 0.5,
-          widthPercent: 34,
-          opacity: 100,
-          borderRadius: 16,
-        };
-        commitHistory();
-        setSnapshot((prev) => ({
-          ...prev,
-          extraImages: [...prev.extraImages, item],
-          layerOrder: [
-            ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
-            `image:${id}`,
-          ],
-        }));
-        setSelectedLayerId(`image:${id}`);
-        setActiveExtraImageId(id);
-        flashOutline(`image:${id}`);
-        showToast('অতিরিক্ত ছবি যোগ হয়েছে ✓');
+    async (file: File, coords?: { x: number; y: number }) => {
+      const res = await validateAndReadImageFile(file);
+      if (!res.ok || !res.dataUrl) {
+        showToast(res.error || 'ছবিটি লোড করা যায়নি', 'error');
+        return;
+      }
+      const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const item: ExtraImageItem = {
+        id,
+        name: file.name || 'পেস্ট করা ছবি',
+        dataUrl: res.dataUrl,
+        x: coords ? Math.max(0.08, Math.min(0.92, coords.x)) : 0.5,
+        y: coords ? Math.max(0.08, Math.min(0.92, coords.y)) : 0.5,
+        widthPercent: 34,
+        opacity: 100,
+        borderRadius: 16,
+        borderWidth: 0,
+        borderColor: '#ffffff',
       };
-      reader.readAsDataURL(file);
+      commitHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        extraImages: [...prev.extraImages, item],
+        layerOrder: [
+          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          `image:${id}`,
+        ],
+      }));
+      setSelectedLayerId(`image:${id}`);
+      setActiveExtraImageId(id);
+      flashOutline(`image:${id}`);
+      showToast('অতিরিক্ত ছবি যোগ হয়েছে ✓');
     },
     [commitHistory, flashOutline, showToast],
   );
@@ -1708,59 +2268,74 @@ export default function App() {
     };
   }, []);
 
-  const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        commitHistory();
-        setSnapshot((prev) => ({
-          ...prev,
-          photoSrc: reader.result as string,
-          photoOriginalSrc: reader.result as string,
-          photoDeleted: false,
-          photoZoom: 1,
-          photoPanX: 0,
-          photoPanY: 0,
-          photoRotation: 0,
-          photoCrop: null,
-          templatePhotoTransforms: {},
-        }));
-        showToast('মূল ছবি পরিবর্তন হয়েছে ✓');
-      }
-    };
-    reader.readAsDataURL(file);
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      showToast(res.error || 'ছবিটি লোড করা যায়নি', 'error');
+      return;
+    }
+    commitHistory();
+    setSnapshot((prev) => ({
+      ...prev,
+      photoSrc: res.dataUrl!,
+      photoOriginalSrc: res.dataUrl!,
+      photoDeleted: false,
+      photoZoom: 1,
+      photoPanX: 0,
+      photoPanY: 0,
+      photoRotation: 0,
+      photoCrop: null,
+      templatePhotoTransforms: {},
+    }));
+    showToast('মূল ছবি পরিবর্তন হয়েছে ✓');
   };
 
-  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleBackgroundImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        commitHistory();
-        setSnapshot((prev) => ({
-          ...prev,
-          logoSettings: {
-            ...prev.logoSettings,
-            dataUrl: reader.result as string,
-            hideDefaultBrand: false,
-          },
-        }));
-        showToast('কাস্টম লোগো যুক্ত হয়েছে ✓');
-      }
-    };
-    reader.readAsDataURL(file);
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      showToast(res.error || 'ব্যাকগ্রাউন্ড ছবি লোড করা যায়নি', 'error');
+      return;
+    }
+    commitHistory();
+    setSnapshot((prev) => ({
+      ...prev,
+      backgroundImageSrc: res.dataUrl!,
+    }));
+    showToast('কাস্টম ব্যাকগ্রাউন্ড ছবি যুক্ত হয়েছে ✓');
+  };
+
+  const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      showToast(res.error || 'লোগো লোড করা যায়নি', 'error');
+      return;
+    }
+    commitHistory();
+    setSnapshot((prev) => ({
+      ...prev,
+      logoSettings: {
+        ...prev.logoSettings,
+        dataUrl: res.dataUrl!,
+        hideDefaultBrand: false,
+      },
+    }));
+    showToast('কাস্টম লোগো যুক্ত হয়েছে ✓');
   };
 
   const handleExtraImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     files.forEach((f, idx) =>
-      addExtraImageFile(f, {
+      void addExtraImageFile(f, {
         x: Math.min(0.85, 0.48 + idx * 0.04),
         y: Math.min(0.85, 0.48 + idx * 0.04),
       }),
@@ -1771,6 +2346,11 @@ export default function App() {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     for (const file of files) {
+      const check = validateFontFile(file);
+      if (!check.ok) {
+        showToast(check.error || 'ফন্ট ফাইল গ্রহণযোগ্য নয়', 'error');
+        continue;
+      }
       try {
         const buffer = await file.arrayBuffer();
         const label = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
@@ -1789,7 +2369,7 @@ export default function App() {
         setFontRefreshTick((n) => n + 1);
         showToast(`ফন্ট "${label}" যুক্ত হয়েছে ✓`);
       } catch {
-        showToast('ফন্ট ফাইলটি লোড করা যায়নি');
+        showToast('ফন্ট ফাইলটি লোড করা যায়নি', 'error');
       }
     }
   };
@@ -1833,18 +2413,51 @@ export default function App() {
     showToast('সম্পূর্ণ ডিজাইন রিসেট করা হয়েছে ✓');
   };
 
-  const handleCloseWelcome = useCallback(() => setWelcomeOpen(false), []);
-  const handleStartEditorFromWelcome = useCallback(() => {
+  const handleCloseWelcome = useCallback(() => {
     setWelcomeOpen(false);
-    setCurrentView('editor');
+    try {
+      localStorage.setItem(STORAGE_WELCOME_DISMISSED_KEY, '1');
+    } catch {
+      // ignore
+    }
   }, []);
 
-  const welcomeModalNode = (
-    <WelcomeModal
-      open={welcomeOpen}
-      onClose={handleCloseWelcome}
-      onStartEditor={handleStartEditorFromWelcome}
-    />
+  const handleStartEditorFromWelcome = useCallback(() => {
+    setWelcomeOpen(false);
+    try {
+      localStorage.setItem(STORAGE_WELCOME_DISMISSED_KEY, '1');
+    } catch {
+      // ignore
+    }
+    navigateTo('editor', { returnView: 'home' });
+  }, [navigateTo]);
+
+  const globalOverlays = (
+    <>
+      <OfflineIndicator />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <TemplatePreviewModal
+        template={previewTemplate}
+        defaultPhotoImg={defaultPhotoImg}
+        isFavorite={previewTemplate ? favoriteTemplateIds.includes(previewTemplate.id) : false}
+        downloadCount={previewTemplate ? siteStats.downloadsByTemplate[previewTemplate.id] ?? 0 : 0}
+        onToggleFavorite={handleToggleFavoriteTemplate}
+        onUseTemplate={handleUseTemplate}
+        onClose={handleClosePreview}
+      />
+      <CustomTemplateModal
+        open={customCreatorOpen}
+        defaultPhotoImg={defaultPhotoImg}
+        onSaveTemplate={handleSaveCustomTemplate}
+        onNotify={showToast}
+        onClose={() => setCustomCreatorOpen(false)}
+      />
+      <WelcomeModal
+        open={welcomeOpen}
+        onClose={handleCloseWelcome}
+        onStartEditor={handleStartEditorFromWelcome}
+      />
+    </>
   );
 
   if (currentView === 'my-work') {
@@ -1852,19 +2465,28 @@ export default function App() {
       <>
         <MyWorkPage
           currentView={currentView}
-          onNavigate={setCurrentView}
+          onNavigate={navigateTo}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
+          visitorCount={siteStats.uniqueVisitors}
+          downloadCounts={siteStats.downloadsByTemplate}
           defaultPhotoImg={defaultPhotoImg}
           projects={projects}
+          customTemplates={customTemplates}
+          downloadHistory={downloadHistory}
           activeProjectId={activeProjectId}
           onOpenProject={handleOpenProject}
           onRenameProject={handleRenameProject}
           onDuplicateProject={handleDuplicateProject}
           onDeleteProject={handleDeleteProject}
+          onToggleFavoriteProject={handleToggleFavoriteProject}
+          onClearDownloadHistory={() => {
+            setDownloadHistory([]);
+            showToast('ডাউনলোড হিস্ট্রি মুছে ফেলা হয়েছে', 'info');
+          }}
         />
-        {welcomeModalNode}
+        {globalOverlays}
       </>
     );
   }
@@ -1874,14 +2496,31 @@ export default function App() {
       <>
         <TemplatesPage
           currentView={currentView}
-          onNavigate={setCurrentView}
+          onNavigate={navigateTo}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
+          visitorCount={siteStats.uniqueVisitors}
+          downloadCounts={siteStats.downloadsByTemplate}
+          totalDownloads={siteStats.totalDownloads}
           defaultPhotoImg={defaultPhotoImg}
+          customTemplates={customTemplates}
+          favoriteTemplateIds={favoriteTemplateIds}
+          selectedCategory={galleryCategoryFilter}
+          onChangeCategory={handleChangeGalleryCategory}
+          searchQuery={gallerySearchQuery}
+          onChangeSearchQuery={setGallerySearchQuery}
+          sortBy={gallerySortBy}
+          onChangeSortBy={setGallerySortBy}
+          visibleCount={galleryVisibleCount}
+          onChangeVisibleCount={setGalleryVisibleCount}
           onUseTemplate={handleUseTemplate}
+          onPreviewTemplate={handleOpenPreview}
+          onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
+          onOpenCustomCreator={() => setCustomCreatorOpen(true)}
+          onDeleteCustomTemplate={handleDeleteCustomTemplate}
         />
-        {welcomeModalNode}
+        {globalOverlays}
       </>
     );
   }
@@ -1891,14 +2530,30 @@ export default function App() {
       <>
         <HomePage
           currentView={currentView}
-          onNavigate={setCurrentView}
+          onNavigate={navigateTo}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
+          visitorCount={siteStats.uniqueVisitors}
+          downloadCounts={siteStats.downloadsByTemplate}
+          totalDownloads={siteStats.totalDownloads}
           defaultPhotoImg={defaultPhotoImg}
+          customTemplates={customTemplates}
+          favoriteTemplateIds={favoriteTemplateIds}
+          selectedCategory={homeCategoryFilter}
+          onChangeCategory={handleChangeHomeCategory}
+          searchQuery={homeSearchQuery}
+          onChangeSearchQuery={setHomeSearchQuery}
           onUseTemplate={handleUseTemplate}
+          onPreviewTemplate={handleOpenPreview}
+          onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
+          onOpenCustomCreator={() => setCustomCreatorOpen(true)}
+          onSelectCategoryGoGallery={(cat) => {
+            setGalleryVisibleCount(24);
+            navigateTo('templates', { galleryCategory: cat });
+          }}
         />
-        {welcomeModalNode}
+        {globalOverlays}
       </>
     );
   }
@@ -1908,12 +2563,13 @@ export default function App() {
       <>
         <LearnPage
           currentView={currentView}
-          onNavigate={setCurrentView}
+          onNavigate={navigateTo}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
+          visitorCount={siteStats.uniqueVisitors}
         />
-        {welcomeModalNode}
+        {globalOverlays}
       </>
     );
   }
@@ -1922,6 +2578,10 @@ export default function App() {
 
   const inspectorProps: Omit<InspectorPanelProps, 'activeTab'> = {
     activeTemplate,
+    customTemplates,
+    favoriteTemplateIds,
+    downloadCounts: siteStats.downloadsByTemplate,
+    onToggleFavoriteTemplate: handleToggleFavoriteTemplate,
     defaultPhotoImg,
     onSelectTemplate: handleSwitchTemplateInEditor,
     headline: snapshot.headline,
@@ -1944,6 +2604,16 @@ export default function App() {
     onChangeLineMode: (lineMode) => setSnapshot((prev) => ({ ...prev, lineMode })),
     headlineAlign: snapshot.headlineAlign,
     onChangeHeadlineAlign: (headlineAlign) => setSnapshot((prev) => ({ ...prev, headlineAlign })),
+    headlineBold: snapshot.headlineBold,
+    onChangeHeadlineBold: (headlineBold) => setSnapshot((prev) => ({ ...prev, headlineBold })),
+    headlineItalic: snapshot.headlineItalic,
+    onChangeHeadlineItalic: (headlineItalic) => setSnapshot((prev) => ({ ...prev, headlineItalic })),
+    headlineStrokeWidth: snapshot.headlineStrokeWidth ?? 0,
+    onChangeHeadlineStrokeWidth: (headlineStrokeWidth) =>
+      setSnapshot((prev) => ({ ...prev, headlineStrokeWidth })),
+    headlineStrokeColor: snapshot.headlineStrokeColor || '#000000',
+    onChangeHeadlineStrokeColor: (headlineStrokeColor) =>
+      setSnapshot((prev) => ({ ...prev, headlineStrokeColor })),
     fonts: allFonts,
     fontId: snapshot.fontId,
     onChangeFontId: (fontId) => setSnapshot((prev) => ({ ...prev, fontId })),
@@ -1972,6 +2642,10 @@ export default function App() {
         textOffsetX: 0,
         textOffsetY: 0,
         textShadow: false,
+        headlineBold: undefined,
+        headlineItalic: undefined,
+        headlineStrokeWidth: 0,
+        headlineStrokeColor: '#000000',
         textColor: activeTemplate.defaultTextColor,
         highlightColor: activeTemplate.defaultHighlightColor,
         headlineAlign: activeTemplate.headlineAlign,
@@ -2042,7 +2716,7 @@ export default function App() {
     onResetPhoto: () =>
       setSnapshot((prev) => ({
         ...prev,
-        photoSrc: DEFAULT_PHOTO_SRC,
+        photoSrc: activeTemplate.defaultPhotoSrc || DEFAULT_PHOTO_SRC,
         photoOriginalSrc: undefined,
         photoDeleted: false,
         photoZoom: 1,
@@ -2050,6 +2724,12 @@ export default function App() {
         photoPanY: 0,
         photoRotation: 0,
         photoCrop: null,
+        photoBrightness: 100,
+        photoContrast: 100,
+        photoSaturation: 100,
+        photoBorderWidth: 0,
+        photoBorderColor: '#ffffff',
+        photoCornerRadius: 0,
         templatePhotoTransforms: {},
         quoteSettings: {
           ...prev.quoteSettings,
@@ -2057,6 +2737,34 @@ export default function App() {
           photoRimColor: defaultQuote.photoRimColor,
         },
       })),
+    photoBrightness: snapshot.photoBrightness ?? 100,
+    onChangePhotoBrightness: (photoBrightness) => setSnapshot((prev) => ({ ...prev, photoBrightness })),
+    photoContrast: snapshot.photoContrast ?? 100,
+    onChangePhotoContrast: (photoContrast) => setSnapshot((prev) => ({ ...prev, photoContrast })),
+    photoSaturation: snapshot.photoSaturation ?? 100,
+    onChangePhotoSaturation: (photoSaturation) => setSnapshot((prev) => ({ ...prev, photoSaturation })),
+    photoBorderWidth: snapshot.photoBorderWidth ?? 0,
+    onChangePhotoBorderWidth: (photoBorderWidth) => setSnapshot((prev) => ({ ...prev, photoBorderWidth })),
+    photoBorderColor: snapshot.photoBorderColor || '#ffffff',
+    onChangePhotoBorderColor: (photoBorderColor) => setSnapshot((prev) => ({ ...prev, photoBorderColor })),
+    photoCornerRadius: snapshot.photoCornerRadius ?? 0,
+    onChangePhotoCornerRadius: (photoCornerRadius) => setSnapshot((prev) => ({ ...prev, photoCornerRadius })),
+    onResetPhotoAdjustments: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        photoBrightness: 100,
+        photoContrast: 100,
+        photoSaturation: 100,
+        photoBorderWidth: 0,
+        photoBorderColor: '#ffffff',
+        photoCornerRadius: 0,
+      })),
+    backgroundImageSrc: snapshot.backgroundImageSrc || '',
+    onTriggerBackgroundUpload: () => backgroundInputRef.current?.click(),
+    onClearBackgroundImage: () => setSnapshot((prev) => ({ ...prev, backgroundImageSrc: '' })),
+    backgroundColorOverride: snapshot.backgroundColorOverride || '',
+    onChangeBackgroundColorOverride: (backgroundColorOverride) =>
+      setSnapshot((prev) => ({ ...prev, backgroundColorOverride })),
     logoSettings: snapshot.logoSettings,
     onUpdateLogoSettings: (patch) =>
       setSnapshot((prev) => ({ ...prev, logoSettings: { ...prev.logoSettings, ...patch } })),
@@ -2073,6 +2781,12 @@ export default function App() {
           badgeStyle: 'none',
           hideDefaultBrand: false,
         },
+      })),
+    watermark: snapshot.watermark ?? { ...DEFAULT_WATERMARK_SETTINGS },
+    onUpdateWatermark: (patch) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        watermark: { ...(prev.watermark ?? DEFAULT_WATERMARK_SETTINGS), ...patch },
       })),
     customTexts: snapshot.customTexts,
     activeCustomTextId,
@@ -2253,6 +2967,8 @@ export default function App() {
     onDownload: handleDownload,
     onCopyImage: handleCopyImage,
     isDownloading,
+    downloadProgress,
+    downloadStage,
     downloadDone,
     copyDone,
     onCommitHistory: commitHistory,
@@ -2265,6 +2981,13 @@ export default function App() {
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0B0F19] dark:text-slate-100">
       <input ref={photoInputRef} type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
       <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+      <input
+        ref={backgroundInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleBackgroundImageUpload}
+        className="hidden"
+      />
       <input
         ref={extraImageInputRef}
         type="file"
@@ -2298,10 +3021,20 @@ export default function App() {
         onChangeExportResolution={setExportResolution}
         onDownload={handleDownload}
         isDownloading={isDownloading}
+        downloadProgress={downloadProgress}
         downloadDone={downloadDone}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
-        onNavigate={setCurrentView}
+        onNavigate={navigateTo}
+        onBack={handleExitEditor}
+        backLabel={
+          editorReturnView === 'my-work'
+            ? 'আমার কাজে ফিরুন'
+            : editorReturnView === 'home'
+              ? 'পূর্বের পেজে ফিরুন'
+              : 'ক্যাটাগরি গ্যালারিতে ফিরুন'
+        }
+        visitorCount={siteStats.uniqueVisitors}
       />
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -2599,11 +3332,6 @@ export default function App() {
             </div>
           </div>
 
-          {toastMessage && (
-            <div className="pointer-events-none absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-xl bg-[#0F172A]/92 px-3.5 py-2 text-[12.5px] font-semibold text-white shadow-lg backdrop-blur-xs dark:bg-slate-800">
-              {toastMessage}
-            </div>
-          )}
         </main>
 
         {/* Desktop Inspector Sidebar */}
@@ -2661,7 +3389,7 @@ export default function App() {
         onClose={() => setCropModalOpen(false)}
       />
 
-      {welcomeModalNode}
+      {globalOverlays}
     </div>
   );
 }

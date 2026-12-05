@@ -11,7 +11,11 @@ import type {
   QuoteSettings,
   SavedProject,
   TemplateStyleType,
+  WatermarkSettings,
 } from '../types';
+import { CATEGORY_LIST, buildGeneratedCatalog, normalizeTemplateCategory } from './templateCatalog';
+
+export { CATEGORY_LIST, normalizeTemplateCategory };
 
 export const DEFAULT_PHOTO_SRC = '/assets/default-portrait.png';
 
@@ -237,18 +241,16 @@ export function formatRelativeTimeBn(timestamp: number): string {
   return `${toBengaliNumber(Math.floor(hours / 24))} দিন আগে`;
 }
 
-export const TEMPLATE_CATEGORIES = [
-  'সব',
-  'ব্রেকিং নিউজ',
-  'রিপোর্টিং',
-  'জাতীয়',
-  'খবর',
-  'মতামত ও উক্তি',
-  'প্রোফাইল ও ম্যাগাজিন',
-  'ইসলামিক ও উৎসব',
-  'খেলাধুলা',
-  'প্রযুক্তি',
-];
+export const DEFAULT_WATERMARK_SETTINGS: WatermarkSettings = {
+  enabled: false,
+  text: 'Nishat Studio',
+  opacity: 24,
+  position: 'bottom-right',
+  color: '#ffffff',
+  fontSize: 26,
+};
+
+export const TEMPLATE_CATEGORIES = CATEGORY_LIST.map((c) => c.id);
 
 const RAW_TEMPLATES: CardTemplate[] = [
   {
@@ -2343,15 +2345,58 @@ const TEMPLATE_ORDER = [
   'quote-dramatic-gradient',
 ];
 
-export const CARD_TEMPLATES: CardTemplate[] = [
+const POPULAR_RAW_IDS = new Set([
+  'news-field-reporter-live',
+  'news-breaking-red',
+  'news-urgent-alert-crimson',
+  'quote-islamic-arch-dome',
+  'quote-eid-islamic-gold',
+  'quote-midnight-gold-luxury',
+  'sports-cricket-stadium-card',
+  'tech-ai-neon-mesh',
+  'quote-corporate-overlap',
+  'quote-chamfer-political',
+  'quote-dramatic-gradient',
+]);
+
+const NEW_RAW_IDS = new Set([
+  'news-field-reporter-live',
+  'news-investigative-dossier',
+  'news-tv-lower-third-anchor',
+  'news-special-correspondent',
+  'news-urgent-alert-crimson',
+  'news-national-desk-report',
+  'quote-islamic-arch-dome',
+  'quote-midnight-gold-luxury',
+  'sports-cricket-stadium-card',
+]);
+
+const BASE_ORDERED_TEMPLATES: CardTemplate[] = [
   ...TEMPLATE_ORDER.map((id) => RAW_TEMPLATES.find((t) => t.id === id)).filter((t): t is CardTemplate => !!t),
   ...RAW_TEMPLATES.filter((t) => !TEMPLATE_ORDER.includes(t.id)),
+].map((tpl, idx) => ({
+  ...tpl,
+  category: normalizeTemplateCategory(tpl.category),
+  isPopular: POPULAR_RAW_IDS.has(tpl.id) || idx < 8,
+  isNew: NEW_RAW_IDS.has(tpl.id),
+  popularityScore: (POPULAR_RAW_IDS.has(tpl.id) ? 95 : 70) + Math.max(0, 25 - idx),
+  createdAt: Date.UTC(2026, 2, 20) - idx * 3_600_000,
+  tags: [tpl.category, normalizeTemplateCategory(tpl.category), tpl.kickerText].filter(Boolean),
+}));
+
+export const CARD_TEMPLATES: CardTemplate[] = [
+  ...BASE_ORDERED_TEMPLATES,
+  ...buildGeneratedCatalog(RAW_TEMPLATES),
 ];
 
 export const DEFAULT_TEMPLATE = CARD_TEMPLATES[0];
 
-export function getTemplateById(id: string): CardTemplate {
-  return CARD_TEMPLATES.find((t) => t.id === id) ?? DEFAULT_TEMPLATE;
+export function getTemplateById(id: string, customTemplates: CardTemplate[] = []): CardTemplate {
+  return (
+    customTemplates.find((t) => t.id === id) ??
+    CARD_TEMPLATES.find((t) => t.id === id) ??
+    DEFAULT_TEMPLATE
+  );
 }
 
 export function buildQuoteSettings(template: CardTemplate): QuoteSettings {
@@ -2365,6 +2410,34 @@ export function buildQuoteSettings(template: CardTemplate): QuoteSettings {
   };
 }
 
+export function deepCloneSnapshot(snapshot: CardSnapshot): CardSnapshot {
+  return {
+    ...snapshot,
+    highlights: (snapshot.highlights || []).map((h) => ({ ...h })),
+    photoCrop: snapshot.photoCrop ? { ...snapshot.photoCrop } : null,
+    templatePhotoTransforms: snapshot.templatePhotoTransforms
+      ? Object.fromEntries(
+          Object.entries(snapshot.templatePhotoTransforms).map(([k, v]) => [
+            k,
+            { ...v, photoCrop: v.photoCrop ? { ...v.photoCrop } : null },
+          ]),
+        )
+      : {},
+    palette: { ...snapshot.palette },
+    quoteSettings: { ...snapshot.quoteSettings },
+    subheading: { ...snapshot.subheading },
+    logoSettings: { ...snapshot.logoSettings },
+    watermark: snapshot.watermark ? { ...snapshot.watermark } : { ...DEFAULT_WATERMARK_SETTINGS },
+    customTexts: (snapshot.customTexts || []).map((t) => ({ ...t })),
+    extraImages: (snapshot.extraImages || []).map((img) => ({ ...img })),
+    decorShapes: (snapshot.decorShapes || []).map((s) => ({ ...s })),
+    layerOrder: [...(snapshot.layerOrder || BASE_LAYER_ORDER)],
+    layerVisibility: { ...(snapshot.layerVisibility || {}) },
+    layerOpacity: { ...(snapshot.layerOpacity || {}) },
+    layerLocks: { ...(snapshot.layerLocks || {}) },
+  };
+}
+
 export function createSnapshotFromTemplate(
   template: CardTemplate,
   overrides?: Partial<CardSnapshot>,
@@ -2373,13 +2446,13 @@ export function createSnapshotFromTemplate(
   const highlightText = template.defaultHighlightText;
   const startIndex = highlightText ? headline.indexOf(highlightText) : -1;
 
-  return {
+  const base: CardSnapshot = {
     templateId: template.id,
     projectName: template.name,
     headline,
     highlights:
       highlightText && startIndex >= 0
-        ? [{ id: `hi-${template.id}`, start: startIndex, end: startIndex + highlightText.length, text: highlightText }]
+        ? [{ id: `hi-${template.id}-${Date.now()}`, start: startIndex, end: startIndex + highlightText.length, text: highlightText }]
         : [],
     lineMode: 'auto',
     fontId: template.defaultFontId || 'anek-bangla-heavy',
@@ -2391,13 +2464,25 @@ export function createSnapshotFromTemplate(
     textColor: template.defaultTextColor,
     highlightColor: template.defaultHighlightColor,
     headlineAlign: template.headlineAlign,
-    photoSrc: DEFAULT_PHOTO_SRC,
+    headlineBold: undefined,
+    headlineItalic: undefined,
+    headlineStrokeWidth: 0,
+    headlineStrokeColor: '#000000',
+    photoSrc: template.defaultPhotoSrc || DEFAULT_PHOTO_SRC,
     photoDeleted: false,
     photoZoom: 1,
     photoPanX: 0,
     photoPanY: 0,
     photoRotation: 0,
     photoCrop: null,
+    photoBrightness: 100,
+    photoContrast: 100,
+    photoSaturation: 100,
+    photoBorderWidth: 0,
+    photoBorderColor: '#ffffff',
+    photoCornerRadius: 0,
+    backgroundImageSrc: template.defaultBackgroundImageSrc || '',
+    backgroundColorOverride: '',
     templatePhotoTransforms: {},
     websiteUrl: template.websiteUrl,
     dateText: getTodayBengaliDate(),
@@ -2420,16 +2505,20 @@ export function createSnapshotFromTemplate(
       shape: 'original',
       badgeStyle: 'none',
       hideDefaultBrand: false,
+      ...(template.defaultLogoSettings || {}),
     },
-    customTexts: [],
+    watermark: { ...DEFAULT_WATERMARK_SETTINGS },
+    customTexts: (template.defaultCustomTexts || []).map((t) => ({ ...t })),
     extraImages: [],
     decorShapes: [],
     layerOrder: [...BASE_LAYER_ORDER],
     layerVisibility: {},
     layerOpacity: {},
     layerLocks: {},
-    ...(overrides || {}),
   };
+
+  if (!overrides) return base;
+  return deepCloneSnapshot({ ...base, ...overrides });
 }
 
 export function createDefaultProjects(): SavedProject[] {

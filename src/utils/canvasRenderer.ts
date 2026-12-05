@@ -25,6 +25,7 @@ import type {
   SubheadingSettings,
   TemplatePalette,
   TextHighlight,
+  WatermarkSettings,
 } from '../types';
 
 interface AlphaBounds {
@@ -444,6 +445,34 @@ function getSourceRect(img: HTMLImageElement, crop?: PhotoCrop | null) {
   };
 }
 
+export interface PhotoAdjustments {
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  borderWidth?: number;
+  borderColor?: string;
+  cornerRadius?: number;
+}
+
+function buildPhotoFilter(photoStyle: PhotoStyle, adj?: PhotoAdjustments): string {
+  const parts: string[] = [];
+  const b = Math.max(20, Math.min(200, adj?.brightness ?? 100));
+  const c = Math.max(20, Math.min(200, adj?.contrast ?? 100));
+  const s = Math.max(0, Math.min(200, adj?.saturation ?? 100));
+
+  if (b !== 100) parts.push(`brightness(${(b / 100).toFixed(2)})`);
+  if (c !== 100) parts.push(`contrast(${(c / 100).toFixed(2)})`);
+  if (s !== 100) parts.push(`saturate(${(s / 100).toFixed(2)})`);
+
+  if (photoStyle === 'grayscale' || photoStyle === 'duotone') {
+    parts.push('grayscale(100%)', 'contrast(1.08)');
+  } else if (photoStyle === 'rim-glow') {
+    parts.push('contrast(1.04)', 'saturate(1.06)');
+  }
+
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
 function drawPhotoCover(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -459,6 +488,7 @@ function drawPhotoCover(
   verticalBias = 0.43,
   extraScale = 1.04,
   fullCanvasPan = false,
+  photoAdj?: PhotoAdjustments,
 ): RectBox {
   const { sx, sy, sw, sh } = getSourceRect(img, photoCrop);
   if (!sw || !sh) return box;
@@ -490,10 +520,9 @@ function drawPhotoCover(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  if (photoStyle === 'grayscale' || photoStyle === 'duotone') {
-    ctx.filter = 'grayscale(100%) contrast(1.08)';
-  } else if (photoStyle === 'rim-glow') {
-    ctx.filter = 'contrast(1.04) saturate(1.06)';
+  const filterStr = buildPhotoFilter(photoStyle, photoAdj);
+  if (filterStr !== 'none') {
+    ctx.filter = filterStr;
   }
 
   if (photoRotation !== 0) {
@@ -525,6 +554,7 @@ function drawCutoutPortrait(
   photoRotation = 0,
   photoCrop?: PhotoCrop | null,
   confinedToBox = false,
+  photoAdj?: PhotoAdjustments,
 ): RectBox {
   const { sx, sy, sw, sh } = getSourceRect(img, photoCrop);
   if (!sw || !sh) return box;
@@ -567,10 +597,12 @@ function drawCutoutPortrait(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  if (photoStyle === 'grayscale' || photoStyle === 'duotone') {
-    ctx.filter = 'grayscale(100%) contrast(1.08)';
-  } else if (photoStyle === 'rim-glow') {
-    ctx.filter = 'contrast(1.04) saturate(1.06)';
+  const filterStr = buildPhotoFilter(photoStyle, photoAdj);
+  if (filterStr !== 'none') {
+    ctx.filter = filterStr;
+  }
+
+  if (photoStyle === 'rim-glow') {
     ctx.shadowColor = rimColor;
     ctx.shadowBlur = Math.max(22, box.width * 0.045);
     ctx.shadowOffsetX = 0;
@@ -678,12 +710,18 @@ function drawQuotePhotoBox(
   photoRotation: number,
   photoCrop: PhotoCrop | null | undefined,
   opts: PhotoFrameOptions,
+  photoAdj?: PhotoAdjustments,
 ): RectBox {
   if (opts.photoDeleted || !img || !img.naturalWidth) return box;
 
   const alphaBounds = detectAlphaBounds(img);
+  const customRadius = photoAdj?.cornerRadius && photoAdj.cornerRadius > 0 ? photoAdj.cornerRadius : undefined;
+  const effectiveBorderW =
+    photoAdj?.borderWidth && photoAdj.borderWidth > 0 ? photoAdj.borderWidth * (canvasW / 540) : opts.borderWidth;
+  const effectiveBorderColor =
+    photoAdj?.borderWidth && photoAdj.borderWidth > 0 ? photoAdj.borderColor || '#ffffff' : opts.borderColor || rimColor;
 
-  if (opts.shape === 'soft-blend') {
+  if (opts.shape === 'soft-blend' && !customRadius) {
     ctx.save();
     if (opts.clipBounds) {
       ctx.beginPath();
@@ -706,6 +744,7 @@ function drawQuotePhotoBox(
           photoRotation,
           photoCrop,
           false,
+          photoAdj,
         )
       : (() => {
           if (!opts.clipBounds) {
@@ -728,27 +767,39 @@ function drawQuotePhotoBox(
             0.43,
             1.04,
             true,
+            photoAdj,
           );
         })();
     ctx.restore();
+    if (effectiveBorderW && effectiveBorderW > 0) {
+      const bBox = opts.clipBounds ? box : resultBox;
+      ctx.save();
+      drawRoundedRect(ctx, bBox.x, bBox.y, bBox.width, bBox.height, 16);
+      ctx.lineWidth = effectiveBorderW;
+      ctx.strokeStyle = effectiveBorderColor;
+      ctx.stroke();
+      ctx.restore();
+    }
     return opts.clipBounds ? box : resultBox;
   }
 
   // Framed shapes ('circle', 'rounded', 'chamfer', 'arch', 'rect') ALWAYS clip strictly inside their border!
-  const framedShape = opts.shape;
+  const framedShape: Exclude<PhotoFrameShape, 'soft-blend'> =
+    opts.shape === 'soft-blend' ? 'rounded' : opts.shape;
+  const effectiveRadius = customRadius ?? opts.radius;
   ctx.save();
 
   if (framedShape === 'circle' && photoStyle === 'rim-glow') {
     ctx.save();
     ctx.shadowColor = rimColor;
     ctx.shadowBlur = Math.max(18, box.width * 0.06);
-    tracePhotoFramePath(ctx, 'circle', box, opts.radius, opts.chamfers);
-    ctx.fillStyle = opts.borderColor || rimColor;
+    tracePhotoFramePath(ctx, 'circle', box, effectiveRadius, opts.chamfers);
+    ctx.fillStyle = effectiveBorderColor;
     ctx.fill();
     ctx.restore();
   }
 
-  tracePhotoFramePath(ctx, framedShape, box, opts.radius, opts.chamfers);
+  tracePhotoFramePath(ctx, framedShape, box, effectiveRadius, opts.chamfers);
   ctx.clip();
 
   if (alphaBounds.hasAlpha) {
@@ -770,6 +821,7 @@ function drawQuotePhotoBox(
       photoRotation,
       photoCrop,
       true,
+      photoAdj,
     );
   } else {
     drawPhotoCover(
@@ -787,6 +839,7 @@ function drawQuotePhotoBox(
       framedShape === 'circle' ? 0.36 : 0.42,
       framedShape === 'circle' ? 1.12 : 1.04,
       false,
+      photoAdj,
     );
     if (photoStyle === 'duotone') {
       ctx.globalCompositeOperation = 'color';
@@ -797,15 +850,15 @@ function drawQuotePhotoBox(
 
   ctx.restore();
 
-  if (opts.borderWidth && opts.borderWidth > 0) {
+  if (effectiveBorderW && effectiveBorderW > 0) {
     ctx.save();
     if (photoStyle === 'rim-glow') {
       ctx.shadowColor = rimColor;
       ctx.shadowBlur = Math.max(14, box.width * 0.035);
     }
-    tracePhotoFramePath(ctx, framedShape, box, opts.radius, opts.chamfers);
-    ctx.lineWidth = opts.borderWidth;
-    ctx.strokeStyle = opts.borderColor || rimColor;
+    tracePhotoFramePath(ctx, framedShape, box, effectiveRadius, opts.chamfers);
+    ctx.lineWidth = effectiveBorderW;
+    ctx.strokeStyle = effectiveBorderColor;
     ctx.stroke();
     ctx.restore();
   }
@@ -836,14 +889,21 @@ function drawNewsPhotoBox(
     borderWidth?: number;
     borderColor?: string;
   },
+  photoAdj?: PhotoAdjustments,
 ): RectBox {
   if (photoDeleted || !img || !img.naturalWidth) return box;
 
   const alphaBounds = detectAlphaBounds(img);
-  const shape = opts?.shape ?? 'rect';
+  const customRadius = photoAdj?.cornerRadius && photoAdj.cornerRadius > 0 ? photoAdj.cornerRadius : undefined;
+  const shape = customRadius ? 'rounded' : opts?.shape ?? 'rect';
+  const effectiveRadius = customRadius ?? opts?.radius;
+  const effectiveBorderW =
+    photoAdj?.borderWidth && photoAdj.borderWidth > 0 ? photoAdj.borderWidth * (canvasW / 540) : opts?.borderWidth;
+  const effectiveBorderColor =
+    photoAdj?.borderWidth && photoAdj.borderWidth > 0 ? photoAdj.borderColor || '#ffffff' : opts?.borderColor || rimColor;
 
   ctx.save();
-  tracePhotoFramePath(ctx, shape, box, opts?.radius, opts?.chamfers);
+  tracePhotoFramePath(ctx, shape, box, effectiveRadius, opts?.chamfers);
   ctx.clip();
 
   if (alphaBounds.hasAlpha) {
@@ -865,6 +925,7 @@ function drawNewsPhotoBox(
       photoRotation,
       photoCrop,
       true,
+      photoAdj,
     );
   } else {
     drawPhotoCover(
@@ -882,6 +943,7 @@ function drawNewsPhotoBox(
       0.38,
       1.02,
       false,
+      photoAdj,
     );
     if (photoStyle === 'duotone') {
       ctx.globalCompositeOperation = 'color';
@@ -891,11 +953,11 @@ function drawNewsPhotoBox(
   }
   ctx.restore();
 
-  if (opts?.borderWidth && opts.borderWidth > 0) {
+  if (effectiveBorderW && effectiveBorderW > 0) {
     ctx.save();
-    tracePhotoFramePath(ctx, shape, box, opts?.radius, opts?.chamfers);
-    ctx.lineWidth = opts.borderWidth;
-    ctx.strokeStyle = opts.borderColor || rimColor;
+    tracePhotoFramePath(ctx, shape, box, effectiveRadius, opts?.chamfers);
+    ctx.lineWidth = effectiveBorderW;
+    ctx.strokeStyle = effectiveBorderColor;
     ctx.stroke();
     ctx.restore();
   }
@@ -1186,6 +1248,7 @@ function drawTemplateFrame(
   footerCtaText: string,
   hideDateBadge: boolean,
   hideFooter: boolean,
+  photoAdj?: PhotoAdjustments,
 ): { logoSlot: LogoSlot; photoHitBox: RectBox } {
   const W = template.canvasWidth;
   const H = template.canvasHeight;
@@ -1214,6 +1277,7 @@ function drawTemplateFrame(
       photoRotation,
       photoCrop,
       opts,
+      photoAdj,
     );
   };
 
@@ -1244,6 +1308,7 @@ function drawTemplateFrame(
       photoRotation,
       photoCrop,
       opts,
+      photoAdj,
     );
   };
 
@@ -5528,6 +5593,8 @@ export interface RenderCardOptions {
   footerCtaText: string;
   photoImg: HTMLImageElement | null;
   logoImg: HTMLImageElement | null;
+  backgroundImg?: HTMLImageElement | null;
+  backgroundColorOverride?: string;
   headline: string;
   highlights: TextHighlight[];
   lineMode: LineMode;
@@ -5541,15 +5608,26 @@ export interface RenderCardOptions {
   textColor: string;
   highlightColor: string;
   headlineAlign: HeadlineAlign;
+  headlineBold?: boolean;
+  headlineItalic?: boolean;
+  headlineStrokeWidth?: number;
+  headlineStrokeColor?: string;
   photoZoom: number;
   photoPanX: number;
   photoPanY: number;
   photoRotation?: number;
   photoCrop?: PhotoCrop | null;
+  photoBrightness?: number;
+  photoContrast?: number;
+  photoSaturation?: number;
+  photoBorderWidth?: number;
+  photoBorderColor?: string;
+  photoCornerRadius?: number;
   photoDeleted: boolean;
   quoteSettings: QuoteSettings;
   subheading: SubheadingSettings;
   logoSettings: LogoSettings;
+  watermark?: WatermarkSettings;
   customTexts: CustomTextItem[];
   activeCustomTextId: string | null;
   extraImages: ExtraImageItem[];
@@ -5566,6 +5644,88 @@ export interface RenderCardOptions {
   selectedLayerId?: LayerId | null;
 }
 
+function drawCoverBackgroundImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const nw = img.naturalWidth;
+  const nh = img.naturalHeight;
+  if (!nw || !nh) return;
+  const scale = Math.max(w / nw, h / nh);
+  const dw = nw * scale;
+  const dh = nh * scale;
+  const dx = x + (w - dw) / 2;
+  const dy = y + (h - dh) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+function drawWatermarkOverlay(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  watermark: WatermarkSettings | undefined,
+  fontFamily: string,
+): void {
+  if (!watermark || !watermark.enabled) return;
+  const text = (watermark.text || '').trim();
+  if (!text) return;
+
+  const alpha = Math.max(0.05, Math.min(0.85, (watermark.opacity ?? 24) / 100));
+  const size = Math.max(14, Math.min(96, Math.round((watermark.fontSize || 26) * (W / 1080))));
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = watermark.color || '#ffffff';
+  ctx.font = `700 ${size}px ${fontFamily}`;
+
+  if (watermark.position === 'tiled') {
+    const stepX = Math.max(220, size * 8);
+    const stepY = Math.max(160, size * 5.5);
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(-Math.PI / 6);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let y = -H; y <= H; y += stepY) {
+      for (let x = -W; x <= W; x += stepX) {
+        ctx.fillText(text, x, y);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 4;
+  if (watermark.position === 'center') {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, W / 2, H / 2, W * 0.85);
+  } else if (watermark.position === 'top-right') {
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText(text, W - 36, 30, W * 0.6);
+  } else if (watermark.position === 'bottom-left') {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(text, 36, H - 28, W * 0.6);
+  } else {
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(text, W - 36, H - 28, W * 0.6);
+  }
+  ctx.restore();
+}
+
 export function renderCardToContext(opts: RenderCardOptions): RenderResult {
   const {
     ctx,
@@ -5577,6 +5737,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     footerCtaText,
     photoImg,
     logoImg,
+    backgroundImg = null,
+    backgroundColorOverride = '',
     headline,
     highlights,
     lineMode,
@@ -5590,15 +5752,26 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     textColor,
     highlightColor,
     headlineAlign,
+    headlineBold,
+    headlineItalic,
+    headlineStrokeWidth = 0,
+    headlineStrokeColor = '#000000',
     photoZoom,
     photoPanX,
     photoPanY,
     photoRotation = 0,
     photoCrop = null,
+    photoBrightness = 100,
+    photoContrast = 100,
+    photoSaturation = 100,
+    photoBorderWidth = 0,
+    photoBorderColor = '#ffffff',
+    photoCornerRadius = 0,
     photoDeleted,
     quoteSettings,
     subheading,
     logoSettings,
+    watermark,
     customTexts,
     activeCustomTextId,
     extraImages,
@@ -5614,6 +5787,23 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     outlineLayerId,
     selectedLayerId = null,
   } = opts;
+
+  const effectivePalette: TemplatePalette = backgroundColorOverride?.trim()
+    ? {
+        ...palette,
+        bgPrimary: backgroundColorOverride.trim(),
+        bgSecondary: backgroundColorOverride.trim(),
+      }
+    : palette;
+
+  const photoAdj: PhotoAdjustments = {
+    brightness: photoBrightness,
+    contrast: photoContrast,
+    saturation: photoSaturation,
+    borderWidth: photoBorderWidth,
+    borderColor: photoBorderColor,
+    cornerRadius: photoCornerRadius,
+  };
 
   const W = template.canvasWidth;
   const H = template.canvasHeight;
@@ -5659,8 +5849,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
   let finalLineHeight = hb.baseFontSize * 1.3;
   let spaceWidth = 8;
 
-  const fontWeight = font.weight ?? 700;
-  const fontItalic = font.italic ? 'italic ' : '';
+  const fontWeight = headlineBold === true ? 900 : headlineBold === false ? 400 : (font.weight ?? 700);
+  const fontItalic = (headlineItalic !== undefined ? headlineItalic : font.italic) ? 'italic ' : '';
   const setHeadlineFont = (size: number) => {
     ctx.font = `${fontItalic}${fontWeight} ${size.toFixed(1)}px ${font.family}`;
   };
@@ -5807,27 +5997,47 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
       ctx.save();
       ctx.globalAlpha = opacity;
       photoDrawnInFrame = mergePhotoWithFrame;
-      const frameRes = drawTemplateFrame(
-        ctx,
-        template,
-        palette,
-        quoteSettings,
-        font,
-        photoImg,
-        photoZoom,
-        photoPanX,
-        photoPanY,
-        photoDeleted,
-        photoRotation,
-        photoCrop,
-        mergePhotoWithFrame,
-        websiteUrl,
-        dateText,
-        kickerText,
-        footerCtaText,
-        !isVisible('date-badge'),
-        !isVisible('footer'),
-      );
+
+      const origFillRect = ctx.fillRect.bind(ctx);
+      let bgInjected = false;
+      if (backgroundImg && backgroundImg.naturalWidth > 0) {
+        ctx.fillRect = ((rx: number, ry: number, rw: number, rh: number) => {
+          origFillRect(rx, ry, rw, rh);
+          if (!bgInjected && rx === 0 && ry === 0 && rw >= W * 0.95 && rh >= H * 0.45) {
+            bgInjected = true;
+            drawCoverBackgroundImage(ctx, backgroundImg, rx, ry, rw, rh);
+            ctx.fillRect = origFillRect;
+          }
+        }) as typeof ctx.fillRect;
+      }
+
+      let frameRes: { logoSlot: LogoSlot; photoHitBox: RectBox };
+      try {
+        frameRes = drawTemplateFrame(
+          ctx,
+          template,
+          effectivePalette,
+          quoteSettings,
+          font,
+          photoImg,
+          photoZoom,
+          photoPanX,
+          photoPanY,
+          photoDeleted,
+          photoRotation,
+          photoCrop,
+          mergePhotoWithFrame,
+          websiteUrl,
+          dateText,
+          kickerText,
+          footerCtaText,
+          !isVisible('date-badge'),
+          !isVisible('footer'),
+          photoAdj,
+        );
+      } finally {
+        ctx.fillRect = origFillRect;
+      }
       logoSlot = frameRes.logoSlot;
       if (photoDrawnInFrame) {
         photoHitBox = frameRes.photoHitBox;
@@ -5838,7 +6048,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
         ctx.save();
         ctx.globalAlpha = opacity;
         if (isQuoteTemplate(template.styleType)) {
-          const framePhotoOpts = getTemplatePhotoFrameOptions(template, palette, quoteSettings, photoDeleted);
+          const framePhotoOpts = getTemplatePhotoFrameOptions(template, effectivePalette, quoteSettings, photoDeleted);
           photoHitBox = drawQuotePhotoBox(
             ctx,
             photoImg,
@@ -5853,6 +6063,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
             photoRotation,
             photoCrop,
             framePhotoOpts,
+            photoAdj,
           );
         } else {
           const newsOpts =
@@ -5862,14 +6073,14 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   radius: 12,
                   backdropPrimary: '#fef3c7',
                   borderWidth: 2,
-                  borderColor: palette.accent,
+                  borderColor: effectivePalette.accent,
                 }
               : template.styleType === 'news-retro-newspaper-front'
               ? {
                   shape: 'rect' as const,
                   backdropPrimary: '#dfd5be',
                   borderWidth: 4,
-                  borderColor: palette.borderColor,
+                  borderColor: effectivePalette.borderColor,
                 }
               : template.styleType === 'sports-cricket-stadium-card'
               ? {
@@ -5877,7 +6088,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   chamfers: [48, 0, 48, 0] as [number, number, number, number],
                   backdropPrimary: '#064e3b',
                   borderWidth: 6,
-                  borderColor: palette.accent,
+                  borderColor: effectivePalette.accent,
                 }
               : template.styleType === 'news-field-reporter-live'
               ? {
@@ -5885,7 +6096,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   radius: 18,
                   backdropPrimary: '#111827',
                   borderWidth: 4,
-                  borderColor: palette.borderColor,
+                  borderColor: effectivePalette.borderColor,
                 }
               : template.styleType === 'news-investigative-dossier'
               ? {
@@ -5900,7 +6111,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   chamfers: [0, 36, 0, 36] as [number, number, number, number],
                   backdropPrimary: '#0a1931',
                   borderWidth: 5,
-                  borderColor: palette.borderColor,
+                  borderColor: effectivePalette.borderColor,
                 }
               : template.styleType === 'news-special-correspondent'
               ? {
@@ -5916,7 +6127,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   chamfers: [28, 0, 28, 0] as [number, number, number, number],
                   backdropPrimary: '#450a0a',
                   borderWidth: 5,
-                  borderColor: palette.accent,
+                  borderColor: effectivePalette.accent,
                 }
               : template.styleType === 'news-national-desk-report'
               ? {
@@ -5924,7 +6135,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
                   radius: 14,
                   backdropPrimary: '#ecfdf5',
                   borderWidth: 4,
-                  borderColor: palette.bgSecondary,
+                  borderColor: effectivePalette.bgSecondary,
                 }
               : undefined;
           photoHitBox = drawNewsPhotoBox(
@@ -5938,11 +6149,12 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
             photoPanY,
             quoteSettings.photoStyle,
             quoteSettings.photoRimColor,
-            palette.bgSecondary,
+            effectivePalette.bgSecondary,
             photoDeleted,
             photoRotation,
             photoCrop,
             newsOpts,
+            photoAdj,
           );
         }
         ctx.restore();
@@ -5982,6 +6194,14 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
           ctx.shadowOffsetY = Math.max(2, finalFontSize * 0.05);
         }
 
+        const hasOutline = (headlineStrokeWidth ?? 0) > 0;
+        if (hasOutline) {
+          ctx.lineJoin = 'round';
+          ctx.miterLimit = 2;
+          ctx.lineWidth = Math.max(1, headlineStrokeWidth * (W / 540));
+          ctx.strokeStyle = headlineStrokeColor || '#000000';
+        }
+
         const lineCount = wrappedTokens.length;
         const firstLineY = centerY - ((lineCount - 1) * finalLineHeight) / 2;
 
@@ -5994,6 +6214,9 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
           for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
             const token = tokens[tIdx];
             for (const seg of token.segments) {
+              if (hasOutline) {
+                ctx.strokeText(seg.text, cursorX, lineY);
+              }
               ctx.fillStyle = seg.highlighted ? highlightColor : textColor;
               ctx.fillText(seg.text, cursorX, lineY);
               cursorX += ctx.measureText(seg.text).width;
@@ -6075,7 +6298,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
       if (hasCustomLogo && logoImg) {
         logoHitBox = drawCustomLogo(ctx, W, H, logoSlot, logoImg, logoSettings);
       } else if (!logoSettings.hideDefaultBrand) {
-        logoHitBox = drawDefaultBrandBadge(ctx, W, H, logoSlot, logoSettings, palette.accent);
+        logoHitBox = drawDefaultBrandBadge(ctx, W, H, logoSlot, logoSettings, effectivePalette.accent);
       }
       ctx.restore();
     } else if (layerId.startsWith('text:')) {
@@ -6088,10 +6311,12 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
         const lineH = size * 1.28;
         const itemFont = (item.fontId ? allFonts.find((f) => f.id === item.fontId) : null) ?? font;
         const itemAlign = item.align ?? 'center';
+        const itemWeight = item.bold === true ? 800 : item.bold === false ? 400 : (itemFont.weight ?? 700);
+        const itemItalic = (item.italic !== undefined ? item.italic : itemFont.italic) ? 'italic ' : '';
 
         ctx.save();
         ctx.globalAlpha = opacity;
-        ctx.font = `${itemFont.italic ? 'italic ' : ''}${itemFont.weight ?? 700} ${size}px ${itemFont.family}`;
+        ctx.font = `${itemItalic}${itemWeight} ${size}px ${itemFont.family}`;
 
         let widest = 0;
         for (const l of lines) widest = Math.max(widest, ctx.measureText(l).width);
@@ -6113,7 +6338,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
           drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.max(8, Math.round(size * 0.3)));
           ctx.fill();
           ctx.restore();
-        } else {
+        }
+        if (item.shadow === true || (item.shadow !== false && !item.bgColor)) {
           ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
           ctx.shadowBlur = Math.max(5, Math.round(size * 0.2));
           ctx.shadowOffsetY = Math.max(2, Math.round(size * 0.06));
@@ -6123,10 +6349,19 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
         ctx.textAlign = itemAlign;
         ctx.textBaseline = 'middle';
 
+        const hasItemStroke = (item.strokeWidth ?? 0) > 0;
+        if (hasItemStroke) {
+          ctx.lineJoin = 'round';
+          ctx.miterLimit = 2;
+          ctx.lineWidth = Math.max(1, (item.strokeWidth ?? 0) * (W / 540));
+          ctx.strokeStyle = item.strokeColor || '#000000';
+        }
+
         const textDrawX =
           itemAlign === 'left' ? boxX + padX : itemAlign === 'right' ? boxX + boxW - padX : cx;
         const firstY = cy - ((lines.length - 1) * lineH) / 2;
         for (let i = 0; i < lines.length; i++) {
+          if (hasItemStroke) ctx.strokeText(lines[i], textDrawX, firstY + i * lineH);
           ctx.fillText(lines[i], textDrawX, firstY + i * lineH);
         }
 
@@ -6172,6 +6407,16 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
         ctx.drawImage(el, x, y, w, h);
         ctx.restore();
 
+        if ((item.borderWidth ?? 0) > 0) {
+          ctx.save();
+          ctx.globalAlpha = opacity * Math.max(0, Math.min(1, item.opacity / 100));
+          drawRoundedRect(ctx, x, y, w, h, Math.max(0, item.borderRadius));
+          ctx.lineWidth = Math.max(1, (item.borderWidth ?? 0) * (W / 540));
+          ctx.strokeStyle = item.borderColor || '#ffffff';
+          ctx.stroke();
+          ctx.restore();
+        }
+
         if (!isExport && activeExtraImageId === item.id) {
           ctx.save();
           ctx.strokeStyle = '#4F46E5';
@@ -6194,6 +6439,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
       }
     }
   }
+
+  drawWatermarkOverlay(ctx, W, H, watermark, font.family);
 
   if (!isExport && selectedLayerId === 'photo' && !photoDeleted && isVisible('photo')) {
     const hx1 = Math.max(18, Math.min(W - 44, photoHitBox.x));
@@ -6295,6 +6542,7 @@ export function renderTemplateThumbnail(
   snapshot: CardSnapshot,
   photoImg: HTMLImageElement | null,
   maxEdge = 420,
+  backgroundImg: HTMLImageElement | null = null,
 ): void {
   const scale = maxEdge / Math.max(template.canvasWidth, template.canvasHeight);
   const targetW = Math.max(160, Math.round(template.canvasWidth * scale));
@@ -6321,6 +6569,8 @@ export function renderTemplateThumbnail(
     footerCtaText: snapshot.footerCtaText,
     photoImg,
     logoImg: null,
+    backgroundImg,
+    backgroundColorOverride: snapshot.backgroundColorOverride,
     headline: snapshot.headline,
     highlights: snapshot.highlights,
     lineMode: snapshot.lineMode,
@@ -6334,15 +6584,26 @@ export function renderTemplateThumbnail(
     textColor: snapshot.textColor,
     highlightColor: snapshot.highlightColor,
     headlineAlign: snapshot.headlineAlign,
+    headlineBold: snapshot.headlineBold,
+    headlineItalic: snapshot.headlineItalic,
+    headlineStrokeWidth: snapshot.headlineStrokeWidth,
+    headlineStrokeColor: snapshot.headlineStrokeColor,
     photoZoom: snapshot.photoZoom,
     photoPanX: snapshot.photoPanX,
     photoPanY: snapshot.photoPanY,
     photoRotation: snapshot.photoRotation ?? 0,
     photoCrop: snapshot.photoCrop ?? null,
+    photoBrightness: snapshot.photoBrightness ?? 100,
+    photoContrast: snapshot.photoContrast ?? 100,
+    photoSaturation: snapshot.photoSaturation ?? 100,
+    photoBorderWidth: snapshot.photoBorderWidth ?? 0,
+    photoBorderColor: snapshot.photoBorderColor ?? '#ffffff',
+    photoCornerRadius: snapshot.photoCornerRadius ?? 0,
     photoDeleted: snapshot.photoDeleted,
     quoteSettings: snapshot.quoteSettings,
     subheading: snapshot.subheading,
     logoSettings: snapshot.logoSettings,
+    watermark: snapshot.watermark,
     customTexts: snapshot.customTexts,
     activeCustomTextId: null,
     extraImages: [],

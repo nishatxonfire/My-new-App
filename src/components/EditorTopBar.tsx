@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
   Check,
@@ -12,8 +13,9 @@ import {
   Save,
   Sun,
   Undo2,
+  Users,
 } from 'lucide-react';
-import { EXPORT_RESOLUTION_PRESETS } from '../data/templates';
+import { EXPORT_RESOLUTION_PRESETS, toBengaliNumber } from '../data/templates';
 import type { ExportFormat, ExportResolution, ViewMode } from '../types';
 
 interface EditorTopBarProps {
@@ -32,10 +34,14 @@ interface EditorTopBarProps {
   onChangeExportResolution: (resolution: ExportResolution) => void;
   onDownload: () => void;
   isDownloading: boolean;
+  downloadProgress?: number;
   downloadDone: boolean;
   isDark: boolean;
   onToggleTheme: () => void;
   onNavigate: (view: ViewMode) => void;
+  onBack?: () => void;
+  backLabel?: string;
+  visitorCount?: number;
 }
 
 export function EditorTopBar({
@@ -54,10 +60,14 @@ export function EditorTopBar({
   onChangeExportResolution,
   onDownload,
   isDownloading,
+  downloadProgress = 0,
   downloadDone,
   isDark,
   onToggleTheme,
   onNavigate,
+  onBack,
+  backLabel,
+  visitorCount = 0,
 }: EditorTopBarProps) {
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(projectName);
@@ -70,13 +80,13 @@ export function EditorTopBar({
   };
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-2.5 sm:gap-3 md:h-16 md:px-4 dark:border-[#1F2937] dark:bg-[#111827]">
+    <header className="relative flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-2.5 transition-colors duration-300 sm:gap-3 md:h-16 md:px-4 dark:border-[#1F2937] dark:bg-[#111827]">
       <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
         <button
           type="button"
-          onClick={() => onNavigate('templates')}
-          title="টেমপ্লেট গ্যালারিতে ফিরুন"
-          aria-label="টেমপ্লেটে ফিরুন"
+          onClick={() => (onBack ? onBack() : onNavigate('templates'))}
+          title={backLabel || 'পূর্বের পেজে ফিরুন'}
+          aria-label={backLabel || 'পূর্বের পেজে ফিরুন'}
           className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] transition-colors hover:bg-slate-100 sm:h-9 sm:w-9 dark:text-slate-100 dark:hover:bg-gray-800"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -132,7 +142,7 @@ export function EditorTopBar({
           <div className="hidden items-center gap-1.5 text-[11px] leading-tight text-[#64748B] sm:flex dark:text-slate-400">
             <span className="max-w-[140px] truncate">{templateName}</span>
             <span aria-hidden="true">·</span>
-            <span>{saveStatus === 'saving' ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষিত'}</span>
+            <span>{saveStatus === 'saving' ? 'সংরক্ষণ হচ্ছে...' : 'অটো-সেভড'}</span>
           </div>
         </div>
       </div>
@@ -231,7 +241,14 @@ export function EditorTopBar({
           aria-label={isDark ? 'লাইট মোড চালু করুন' : 'ডার্ক মোড চালু করুন'}
           className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-[#475569] transition-colors hover:bg-slate-50 hover:text-[#0F172A] sm:h-9 sm:w-9 dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-300 dark:hover:bg-gray-800 dark:hover:text-white"
         >
-          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          <motion.span
+            key={isDark ? 'sun' : 'moon'}
+            initial={{ rotate: -45, opacity: 0, scale: 0.75 }}
+            animate={{ rotate: 0, opacity: 1, scale: 1 }}
+            transition={{ duration: 0.2 }}
+          >
+            {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+          </motion.span>
         </button>
 
         <button
@@ -243,7 +260,9 @@ export function EditorTopBar({
           {isDownloading ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              <span className="hidden sm:inline">তৈরি হচ্ছে...</span>
+              <span className="hidden tabular-nums sm:inline">
+                {toBengaliNumber(downloadProgress)}%
+              </span>
             </>
           ) : downloadDone ? (
             <>
@@ -257,7 +276,27 @@ export function EditorTopBar({
             </>
           )}
         </button>
+
+        <div
+          title="IP অ্যাড্রেসের মাধ্যমে মোট ইউনিক ভিজিটর সংখ্যা"
+          aria-label={`মোট সাইট ভিজিটর ${toBengaliNumber(visitorCount)}`}
+          className="hidden h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-50/80 px-2.5 text-[11.5px] font-bold text-emerald-700 tabular-nums sm:inline-flex dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+          <Users className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden xl:inline">ভিজিটর:</span>
+          <span>{toBengaliNumber(visitorCount)}</span>
+        </div>
       </div>
+
+      {isDownloading && (
+        <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-0.5 overflow-hidden bg-slate-200 dark:bg-slate-800">
+          <div
+            className="h-full bg-gradient-to-r from-[#4F46E5] via-violet-500 to-emerald-400 transition-all duration-200"
+            style={{ width: `${Math.max(8, downloadProgress)}%` }}
+          />
+        </div>
+      )}
     </header>
   );
 }

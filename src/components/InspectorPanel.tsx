@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   BadgeCheck,
+  Bold,
   Calendar,
   Check,
   Copy,
@@ -10,8 +11,10 @@ import {
   Download,
   Eye,
   EyeOff,
+  Heart,
   Highlighter,
   Image as ImageIcon,
+  Italic,
   Layers,
   LayoutTemplate,
   Loader2,
@@ -26,7 +29,9 @@ import {
   RotateCw,
   Search,
   Shapes,
+  Sliders,
   Sparkles,
+  Stamp,
   TextAlignCenter,
   TextAlignEnd,
   TextAlignStart,
@@ -38,13 +43,13 @@ import {
 } from 'lucide-react';
 import {
   CARD_TEMPLATES,
+  CATEGORY_LIST,
   DECOR_SHAPE_PRESETS,
   EXPORT_RESOLUTION_PRESETS,
   LOGO_BADGE_OPTIONS,
   LOGO_SHAPE_OPTIONS,
   PHOTO_STYLE_OPTIONS,
   QUOTE_MARK_STYLES,
-  TEMPLATE_CATEGORIES,
   getExportDimensions,
   isQuoteTemplate,
   toBengaliNumber,
@@ -68,6 +73,8 @@ import type {
   SubheadingSettings,
   TemplatePalette,
   TextHighlight,
+  WatermarkPosition,
+  WatermarkSettings,
 } from '../types';
 import { TemplatePreviewCanvas } from './TemplatePreviewCanvas';
 
@@ -164,6 +171,10 @@ function ColorSwatch({ label, value, onChange, onCommit }: ColorSwatchProps) {
 export interface InspectorPanelProps {
   activeTab: EditorTab;
   activeTemplate: CardTemplate;
+  customTemplates: CardTemplate[];
+  favoriteTemplateIds: string[];
+  downloadCounts?: Record<string, number>;
+  onToggleFavoriteTemplate: (id: string) => void;
   defaultPhotoImg: HTMLImageElement | null;
   onSelectTemplate: (template: CardTemplate) => void;
   headline: string;
@@ -176,6 +187,14 @@ export interface InspectorPanelProps {
   onChangeLineMode: (mode: LineMode) => void;
   headlineAlign: HeadlineAlign;
   onChangeHeadlineAlign: (align: HeadlineAlign) => void;
+  headlineBold?: boolean;
+  onChangeHeadlineBold: (val: boolean) => void;
+  headlineItalic?: boolean;
+  onChangeHeadlineItalic: (val: boolean) => void;
+  headlineStrokeWidth: number;
+  onChangeHeadlineStrokeWidth: (val: number) => void;
+  headlineStrokeColor: string;
+  onChangeHeadlineStrokeColor: (val: string) => void;
   fonts: FontPreset[];
   fontId: string;
   onChangeFontId: (id: string) => void;
@@ -226,10 +245,30 @@ export interface InspectorPanelProps {
   onTriggerPhotoUpload: () => void;
   onDeletePhoto: () => void;
   onResetPhoto: () => void;
+  photoBrightness: number;
+  onChangePhotoBrightness: (val: number) => void;
+  photoContrast: number;
+  onChangePhotoContrast: (val: number) => void;
+  photoSaturation: number;
+  onChangePhotoSaturation: (val: number) => void;
+  photoBorderWidth: number;
+  onChangePhotoBorderWidth: (val: number) => void;
+  photoBorderColor: string;
+  onChangePhotoBorderColor: (val: string) => void;
+  photoCornerRadius: number;
+  onChangePhotoCornerRadius: (val: number) => void;
+  onResetPhotoAdjustments: () => void;
+  backgroundImageSrc: string;
+  onTriggerBackgroundUpload: () => void;
+  onClearBackgroundImage: () => void;
+  backgroundColorOverride: string;
+  onChangeBackgroundColorOverride: (val: string) => void;
   logoSettings: LogoSettings;
   onUpdateLogoSettings: (patch: Partial<LogoSettings>) => void;
   onTriggerLogoUpload: () => void;
   onResetLogo: () => void;
+  watermark: WatermarkSettings;
+  onUpdateWatermark: (patch: Partial<WatermarkSettings>) => void;
   customTexts: CustomTextItem[];
   activeCustomTextId: string | null;
   onSelectCustomText: (id: string | null) => void;
@@ -267,6 +306,8 @@ export interface InspectorPanelProps {
   onDownload: () => void;
   onCopyImage: () => void;
   isDownloading: boolean;
+  downloadProgress: number;
+  downloadStage: string;
   downloadDone: boolean;
   copyDone: boolean;
   onCommitHistory: () => void;
@@ -276,6 +317,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const {
     activeTab,
     activeTemplate,
+    customTemplates,
+    favoriteTemplateIds,
+    downloadCounts = {},
+    onToggleFavoriteTemplate,
     defaultPhotoImg,
     onSelectTemplate,
     headline,
@@ -288,6 +333,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onChangeLineMode,
     headlineAlign,
     onChangeHeadlineAlign,
+    headlineBold,
+    onChangeHeadlineBold,
+    headlineItalic,
+    onChangeHeadlineItalic,
+    headlineStrokeWidth,
+    onChangeHeadlineStrokeWidth,
+    headlineStrokeColor,
+    onChangeHeadlineStrokeColor,
     fonts,
     fontId,
     onChangeFontId,
@@ -338,10 +391,30 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onTriggerPhotoUpload,
     onDeletePhoto,
     onResetPhoto,
+    photoBrightness,
+    onChangePhotoBrightness,
+    photoContrast,
+    onChangePhotoContrast,
+    photoSaturation,
+    onChangePhotoSaturation,
+    photoBorderWidth,
+    onChangePhotoBorderWidth,
+    photoBorderColor,
+    onChangePhotoBorderColor,
+    photoCornerRadius,
+    onChangePhotoCornerRadius,
+    onResetPhotoAdjustments,
+    backgroundImageSrc,
+    onTriggerBackgroundUpload,
+    onClearBackgroundImage,
+    backgroundColorOverride,
+    onChangeBackgroundColorOverride,
     logoSettings,
     onUpdateLogoSettings,
     onTriggerLogoUpload,
     onResetLogo,
+    watermark,
+    onUpdateWatermark,
     customTexts,
     activeCustomTextId,
     onSelectCustomText,
@@ -379,6 +452,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onDownload,
     onCopyImage,
     isDownloading,
+    downloadProgress,
+    downloadStage,
     downloadDone,
     copyDone,
     onCommitHistory,
@@ -387,15 +462,27 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const headlineInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [tplCategory, setTplCategory] = useState('সব');
   const [tplSearch, setTplSearch] = useState('');
+  const [tplVisibleCount, setTplVisibleCount] = useState(20);
 
   const isQuote = isQuoteTemplate(activeTemplate.styleType);
   const isQaSplit = activeTemplate.styleType === 'quote-qa-split';
   const isGlassRating = activeTemplate.styleType === 'quote-dark-glass-rating';
 
+  const favoriteSet = useMemo(() => new Set(favoriteTemplateIds), [favoriteTemplateIds]);
+
+  const allTemplates = useMemo(
+    () => [...customTemplates, ...CARD_TEMPLATES],
+    [customTemplates],
+  );
+
   const filteredTemplates = useMemo(() => {
     const q = tplSearch.trim().toLowerCase();
-    return CARD_TEMPLATES.filter((t) => {
-      if (tplCategory !== 'সব' && t.category !== tplCategory) return false;
+    return allTemplates.filter((t) => {
+      if (tplCategory === '__favorites__') {
+        if (!favoriteSet.has(t.id)) return false;
+      } else if (tplCategory !== 'সব' && t.category !== tplCategory) {
+        return false;
+      }
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -403,7 +490,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
         t.description.toLowerCase().includes(q)
       );
     });
-  }, [tplCategory, tplSearch]);
+  }, [allTemplates, tplCategory, tplSearch, favoriteSet]);
 
   const highlightSelection = () => {
     const el = headlineInputRef.current;
@@ -945,6 +1032,53 @@ export function InspectorPanel(props: InspectorPanelProps) {
                         onChange={(v) => onUpdateCustomText(item.id, { fontSize: v })}
                       />
 
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCommitHistory();
+                            onUpdateCustomText(item.id, { bold: !(item.bold ?? true) });
+                          }}
+                          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                            item.bold !== false
+                              ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                              : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                          }`}
+                        >
+                          <Bold className="h-3.5 w-3.5" />
+                          <span>Bold</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCommitHistory();
+                            onUpdateCustomText(item.id, { italic: !item.italic });
+                          }}
+                          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                            item.italic
+                              ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                              : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                          }`}
+                        >
+                          <Italic className="h-3.5 w-3.5" />
+                          <span>Italic</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCommitHistory();
+                            onUpdateCustomText(item.id, { shadow: !(item.shadow ?? !item.bgColor) });
+                          }}
+                          className={`flex h-8 cursor-pointer items-center justify-center rounded-lg border text-[11px] font-semibold transition-colors ${
+                            item.shadow === true || (item.shadow !== false && !item.bgColor)
+                              ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300'
+                              : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                          }`}
+                        >
+                          শ্যাডো
+                        </button>
+                      </div>
+
                       <div className="grid grid-cols-2 gap-1.5">
                         <ColorSwatch
                           label="টেক্সট"
@@ -957,6 +1091,24 @@ export function InspectorPanel(props: InspectorPanelProps) {
                           value={item.bgColor || '#ffffff'}
                           onCommit={onCommitHistory}
                           onChange={(bgColor) => onUpdateCustomText(item.id, { bgColor })}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <SliderControl
+                          label="আউটলাইন"
+                          value={item.strokeWidth ?? 0}
+                          min={0}
+                          max={12}
+                          suffix="px"
+                          onCommit={onCommitHistory}
+                          onChange={(strokeWidth) => onUpdateCustomText(item.id, { strokeWidth })}
+                        />
+                        <ColorSwatch
+                          label="আউটলাইন রং"
+                          value={item.strokeColor || '#000000'}
+                          onCommit={onCommitHistory}
+                          onChange={(strokeColor) => onUpdateCustomText(item.id, { strokeColor })}
                         />
                       </div>
 
@@ -1327,6 +1479,41 @@ export function InspectorPanel(props: InspectorPanelProps) {
               />
             </div>
 
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onChangeHeadlineBold(!(headlineBold ?? true));
+                }}
+                className={`${chipClass} flex items-center justify-center gap-1.5 ${
+                  headlineBold === true
+                    ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                    : headlineBold === false
+                      ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300'
+                      : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                }`}
+              >
+                <Bold className="h-3.5 w-3.5" />
+                <span>বোল্ড (Bold)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onChangeHeadlineItalic(!headlineItalic);
+                }}
+                className={`${chipClass} flex items-center justify-center gap-1.5 ${
+                  headlineItalic
+                    ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                    : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                }`}
+              >
+                <Italic className="h-3.5 w-3.5" />
+                <span>ইটালিক (Italic)</span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-1.5 pt-1">
               <ColorSwatch label="উক্তির রঙ" value={textColor} onCommit={onCommitHistory} onChange={onChangeTextColor} />
               <ColorSwatch
@@ -1334,6 +1521,25 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 value={highlightColor}
                 onCommit={onCommitHistory}
                 onChange={onChangeHighlightColor}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <SliderControl
+                label="টেক্সট আউটলাইন"
+                value={headlineStrokeWidth}
+                min={0}
+                max={12}
+                suffix="px"
+                onCommit={onCommitHistory}
+                onChange={onChangeHeadlineStrokeWidth}
+                onReset={() => onChangeHeadlineStrokeWidth(0)}
+              />
+              <ColorSwatch
+                label="আউটলাইন রঙ"
+                value={headlineStrokeColor}
+                onCommit={onCommitHistory}
+                onChange={onChangeHeadlineStrokeColor}
               />
             </div>
 
@@ -1854,6 +2060,140 @@ export function InspectorPanel(props: InspectorPanelProps) {
           </div>
 
           <div className={sectionClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#0F172A] dark:text-slate-100">
+                <Sliders className="h-3.5 w-3.5 text-[#4F46E5]" />
+                <span>কালার অ্যাডজাস্টমেন্ট, বর্ডার ও রাউন্ডেড</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onResetPhotoAdjustments();
+                }}
+                className="flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#64748B] hover:text-[#0F172A] dark:text-slate-400"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>রিসেট</span>
+              </button>
+            </div>
+
+            <SliderControl
+              label="উজ্জ্বলতা (Brightness)"
+              value={photoBrightness}
+              min={40}
+              max={180}
+              suffix="%"
+              onCommit={onCommitHistory}
+              onChange={onChangePhotoBrightness}
+              onReset={() => onChangePhotoBrightness(100)}
+            />
+            <SliderControl
+              label="কনট্রাস্ট (Contrast)"
+              value={photoContrast}
+              min={40}
+              max={180}
+              suffix="%"
+              onCommit={onCommitHistory}
+              onChange={onChangePhotoContrast}
+              onReset={() => onChangePhotoContrast(100)}
+            />
+            <SliderControl
+              label="রঙের গভীরতা (Saturation)"
+              value={photoSaturation}
+              min={0}
+              max={200}
+              suffix="%"
+              onCommit={onCommitHistory}
+              onChange={onChangePhotoSaturation}
+              onReset={() => onChangePhotoSaturation(100)}
+            />
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <SliderControl
+                label="ছবির বর্ডার"
+                value={photoBorderWidth}
+                min={0}
+                max={20}
+                suffix="px"
+                onCommit={onCommitHistory}
+                onChange={onChangePhotoBorderWidth}
+                onReset={() => onChangePhotoBorderWidth(0)}
+              />
+              <ColorSwatch
+                label="বর্ডার রঙ"
+                value={photoBorderColor}
+                onCommit={onCommitHistory}
+                onChange={onChangePhotoBorderColor}
+              />
+            </div>
+
+            <SliderControl
+              label="ছবির কোণা গোল (Rounded)"
+              value={photoCornerRadius}
+              min={0}
+              max={120}
+              suffix="px"
+              onCommit={onCommitHistory}
+              onChange={onChangePhotoCornerRadius}
+              onReset={() => onChangePhotoCornerRadius(0)}
+            />
+          </div>
+
+          <div className={sectionClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#0F172A] dark:text-slate-100">
+                <Palette className="h-3.5 w-3.5 text-[#4F46E5]" />
+                <span>কার্ড ব্যাকগ্রাউন্ড পরিবর্তন</span>
+              </div>
+              {(backgroundImageSrc || backgroundColorOverride) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCommitHistory();
+                    onClearBackgroundImage();
+                    onChangeBackgroundColorOverride('');
+                  }}
+                  className="cursor-pointer text-[11px] font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                >
+                  ডিফল্ট ব্যাকগ্রাউন্ড
+                </button>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onTriggerBackgroundUpload}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[12px] font-semibold text-[#0F172A] hover:border-[#4F46E5] hover:text-[#4F46E5] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#4F46E5]" />
+                <span>{backgroundImageSrc ? 'ব্যাকগ্রাউন্ড ছবি বদলান' : 'ব্যাকগ্রাউন্ড ছবি দিন'}</span>
+              </button>
+              {backgroundImageSrc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCommitHistory();
+                    onClearBackgroundImage();
+                  }}
+                  aria-label="ব্যাকগ্রাউন্ড ছবি সরান"
+                  className="flex cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-red-50 px-3 text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <ColorSwatch
+              label="সলিড ব্যাকগ্রাউন্ড রঙ"
+              value={backgroundColorOverride || palette.bgPrimary}
+              onCommit={onCommitHistory}
+              onChange={onChangeBackgroundColorOverride}
+            />
+          </div>
+
+          <div className={sectionClass}>
             <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#0F172A] dark:text-slate-100">
               <Sparkles className="h-3.5 w-3.5 text-[#4F46E5]" />
               <span>পোর্ট্রেট ছবির স্টাইল ও ইফেক্ট</span>
@@ -1973,6 +2313,23 @@ export function InspectorPanel(props: InspectorPanelProps) {
                       onCommit={onCommitHistory}
                       onChange={(v) => onUpdateExtraImage(img.id, { borderRadius: v })}
                     />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <SliderControl
+                        label="বর্ডার"
+                        value={img.borderWidth ?? 0}
+                        min={0}
+                        max={16}
+                        suffix="px"
+                        onCommit={onCommitHistory}
+                        onChange={(v) => onUpdateExtraImage(img.id, { borderWidth: v })}
+                      />
+                      <ColorSwatch
+                        label="বর্ডার রঙ"
+                        value={img.borderColor || '#ffffff'}
+                        onCommit={onCommitHistory}
+                        onChange={(borderColor) => onUpdateExtraImage(img.id, { borderColor })}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1982,150 +2339,253 @@ export function InspectorPanel(props: InspectorPanelProps) {
       )}
 
       {activeTab === 'logo' && (
-        <div className={sectionClass}>
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
-              <BadgeCheck className="h-4 w-4 text-[#4F46E5]" />
-              <span>লোগো ও ব্র্যান্ডিং</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onCommitHistory();
-                onResetLogo();
-              }}
-              className="flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#64748B] hover:text-[#0F172A] dark:text-slate-400"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>রিসেট</span>
-            </button>
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onTriggerLogoUpload}
-              className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#4F46E5] px-3 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4338CA]"
-            >
-              <Upload className="h-4 w-4" />
-              <span>{logoSettings.dataUrl ? 'লোগো পাল্টান' : 'কাস্টম লোগো আপলোড'}</span>
-            </button>
-            {logoSettings.dataUrl && (
+        <>
+          <div className={sectionClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
+                <BadgeCheck className="h-4 w-4 text-[#4F46E5]" />
+                <span>লোগো ও ব্র্যান্ডিং</span>
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   onCommitHistory();
-                  onUpdateLogoSettings({ dataUrl: '' });
+                  onResetLogo();
                 }}
-                aria-label="লোগো মুছুন"
-                className="flex cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-red-50 px-3 text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                className="flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#64748B] hover:text-[#0F172A] dark:text-slate-400"
               >
-                <Trash2 className="h-4 w-4" />
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>রিসেট</span>
               </button>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onTriggerLogoUpload}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#4F46E5] px-3 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4338CA]"
+              >
+                <Upload className="h-4 w-4" />
+                <span>{logoSettings.dataUrl ? 'লোগো পাল্টান' : 'কাস্টম লোগো আপলোড'}</span>
+              </button>
+              {logoSettings.dataUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCommitHistory();
+                    onUpdateLogoSettings({ dataUrl: '' });
+                  }}
+                  aria-label="লোগো মুছুন"
+                  className="flex cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-red-50 px-3 text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onCommitHistory();
+                onUpdateLogoSettings({ hideDefaultBrand: !logoSettings.hideDefaultBrand });
+              }}
+              className={`${chipClass} flex w-full items-center justify-between ${
+                logoSettings.hideDefaultBrand
+                  ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/40 dark:text-indigo-300'
+                  : 'border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+              }`}
+            >
+              <span>ডিফল্ট ব্র্যান্ড আইকন লুকান</span>
+              <span>{logoSettings.hideDefaultBrand ? 'লুকানো' : 'দৃশ্যমান'}</span>
+            </button>
+
+            {logoSettings.dataUrl && (
+              <>
+                <div>
+                  <span className="mb-1.5 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
+                    লোগো শেপ
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {LOGO_SHAPE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onCommitHistory();
+                          onUpdateLogoSettings({ shape: opt.id });
+                        }}
+                        className={`${chipClass} ${
+                          logoSettings.shape === opt.id
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
+                    লোগো ব্যাজ ব্যাকগ্রাউন্ড
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {LOGO_BADGE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onCommitHistory();
+                          onUpdateLogoSettings({ badgeStyle: opt.id });
+                        }}
+                        className={`${chipClass} ${
+                          logoSettings.badgeStyle === opt.id
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="space-y-2.5 pt-1">
+              <SliderControl
+                label="লোগো সাইজ"
+                value={logoSettings.scale}
+                min={25}
+                max={200}
+                suffix="%"
+                onCommit={onCommitHistory}
+                onChange={(v) => onUpdateLogoSettings({ scale: v })}
+                onReset={() => onUpdateLogoSettings({ scale: 100 })}
+              />
+              <SliderControl
+                label="ডানে-বামে"
+                value={logoSettings.x}
+                min={-200}
+                max={200}
+                onCommit={onCommitHistory}
+                onChange={(v) => onUpdateLogoSettings({ x: v })}
+                onReset={() => onUpdateLogoSettings({ x: 0 })}
+              />
+              <SliderControl
+                label="উপরে-নিচে"
+                value={logoSettings.y}
+                min={-200}
+                max={200}
+                onCommit={onCommitHistory}
+                onChange={(v) => onUpdateLogoSettings({ y: v })}
+                onReset={() => onUpdateLogoSettings({ y: 0 })}
+              />
+            </div>
+          </div>
+
+          <div className={sectionClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
+                <Stamp className="h-4 w-4 text-[#4F46E5]" />
+                <span>ওয়াটারমার্ক (Watermark)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onUpdateWatermark({ enabled: !watermark.enabled });
+                }}
+                className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
+                  watermark.enabled
+                    ? 'bg-[#4F46E5] text-white'
+                    : 'border border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                }`}
+              >
+                {watermark.enabled ? 'চালু' : 'বন্ধ'}
+              </button>
+            </div>
+
+            {watermark.enabled && (
+              <div className="space-y-2.5 pt-1">
+                <div>
+                  <label className="mb-1 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
+                    ওয়াটারমার্ক লেখা
+                  </label>
+                  <input
+                    type="text"
+                    value={watermark.text}
+                    onFocus={onCommitHistory}
+                    onChange={(e) => onUpdateWatermark({ text: e.target.value })}
+                    placeholder="© Nishat Studio"
+                    className={inputClass}
+                  />
+                </div>
+
+                <div>
+                  <span className="mb-1 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
+                    অবস্থান (Position)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'bottom-right', label: 'নিচে ডানে' },
+                        { id: 'bottom-left', label: 'নিচে বামে' },
+                        { id: 'top-right', label: 'উপরে ডানে' },
+                        { id: 'center', label: 'মাঝখানে' },
+                        { id: 'tiled', label: 'টাইল্ড (প্যাটার্ন)' },
+                      ] as Array<{ id: WatermarkPosition; label: string }>
+                    ).map((pos) => (
+                      <button
+                        key={pos.id}
+                        type="button"
+                        onClick={() => {
+                          onCommitHistory();
+                          onUpdateWatermark({ position: pos.id });
+                        }}
+                        className={`${chipClass} ${
+                          watermark.position === pos.id
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
+                        }`}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <SliderControl
+                  label="স্বচ্ছতা (Opacity)"
+                  value={watermark.opacity}
+                  min={5}
+                  max={85}
+                  suffix="%"
+                  onCommit={onCommitHistory}
+                  onChange={(opacity) => onUpdateWatermark({ opacity })}
+                  onReset={() => onUpdateWatermark({ opacity: 24 })}
+                />
+                <SliderControl
+                  label="ফন্ট সাইজ"
+                  value={watermark.fontSize}
+                  min={14}
+                  max={48}
+                  suffix="px"
+                  onCommit={onCommitHistory}
+                  onChange={(fontSize) => onUpdateWatermark({ fontSize })}
+                  onReset={() => onUpdateWatermark({ fontSize: 22 })}
+                />
+                <ColorSwatch
+                  label="ওয়াটারমার্ক রঙ"
+                  value={watermark.color}
+                  onCommit={onCommitHistory}
+                  onChange={(color) => onUpdateWatermark({ color })}
+                />
+              </div>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onCommitHistory();
-              onUpdateLogoSettings({ hideDefaultBrand: !logoSettings.hideDefaultBrand });
-            }}
-            className={`${chipClass} flex w-full items-center justify-between ${
-              logoSettings.hideDefaultBrand
-                ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/40 dark:text-indigo-300'
-                : 'border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
-            }`}
-          >
-            <span>ডিফল্ট ব্র্যান্ড আইকন লুকান</span>
-            <span>{logoSettings.hideDefaultBrand ? 'লুকানো' : 'দৃশ্যমান'}</span>
-          </button>
-
-          {logoSettings.dataUrl && (
-            <>
-              <div>
-                <span className="mb-1.5 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
-                  লোগো শেপ
-                </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {LOGO_SHAPE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onCommitHistory();
-                        onUpdateLogoSettings({ shape: opt.id });
-                      }}
-                      className={`${chipClass} ${
-                        logoSettings.shape === opt.id
-                          ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
-                          : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <span className="mb-1.5 block text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400">
-                  লোগো ব্যাজ ব্যাকগ্রাউন্ড
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {LOGO_BADGE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onCommitHistory();
-                        onUpdateLogoSettings({ badgeStyle: opt.id });
-                      }}
-                      className={`${chipClass} ${
-                        logoSettings.badgeStyle === opt.id
-                          ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
-                          : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="space-y-2.5 pt-1">
-            <SliderControl
-              label="লোগো সাইজ"
-              value={logoSettings.scale}
-              min={25}
-              max={200}
-              suffix="%"
-              onCommit={onCommitHistory}
-              onChange={(v) => onUpdateLogoSettings({ scale: v })}
-              onReset={() => onUpdateLogoSettings({ scale: 100 })}
-            />
-            <SliderControl
-              label="ডানে-বামে"
-              value={logoSettings.x}
-              min={-200}
-              max={200}
-              onCommit={onCommitHistory}
-              onChange={(v) => onUpdateLogoSettings({ x: v })}
-              onReset={() => onUpdateLogoSettings({ x: 0 })}
-            />
-            <SliderControl
-              label="উপরে-নিচে"
-              value={logoSettings.y}
-              min={-200}
-              max={200}
-              onCommit={onCommitHistory}
-              onChange={(v) => onUpdateLogoSettings({ y: v })}
-              onReset={() => onUpdateLogoSettings({ y: 0 })}
-            />
-          </div>
-        </div>
+        </>
       )}
 
       {activeTab === 'template' && (
@@ -2135,7 +2595,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
               <LayoutTemplate className="h-4 w-4 text-[#4F46E5]" />
               <span>টেমপ্লেট পরিবর্তন করুন</span>
             </div>
-            <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+            <span className="text-[11px] font-medium tabular-nums text-[#64748B] dark:text-slate-400">
               {toBengaliNumber(filteredTemplates.length)}টি ডিজাইন
             </span>
           </div>
@@ -2145,61 +2605,121 @@ export function InspectorPanel(props: InspectorPanelProps) {
             <input
               type="text"
               value={tplSearch}
-              onChange={(e) => setTplSearch(e.target.value)}
+              onChange={(e) => {
+                setTplSearch(e.target.value);
+                setTplVisibleCount(20);
+              }}
               placeholder="টেমপ্লেট খুঁজুন..."
               className={`${inputClass} pl-8`}
             />
           </div>
 
           <div className="flex flex-wrap gap-1">
-            {TEMPLATE_CATEGORIES.map((cat) => (
+            {CATEGORY_LIST.map((cat) => (
               <button
-                key={cat}
+                key={cat.id}
                 type="button"
-                onClick={() => setTplCategory(cat)}
-                className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
-                  tplCategory === cat
+                onClick={() => {
+                  setTplCategory(cat.id);
+                  setTplVisibleCount(20);
+                }}
+                className={`cursor-pointer rounded-lg px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                  tplCategory === cat.id
                     ? 'bg-[#4F46E5] text-white'
                     : 'bg-white text-[#64748B] hover:text-[#0F172A] dark:bg-[#111827] dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                {cat}
+                {cat.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => {
+                setTplCategory('__favorites__');
+                setTplVisibleCount(20);
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                tplCategory === '__favorites__'
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-white text-[#64748B] hover:text-rose-500 dark:bg-[#111827] dark:text-slate-400'
+              }`}
+            >
+              <Heart className="h-2.5 w-2.5" />
+              <span>ফেভারিট</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            {filteredTemplates.map((tpl) => {
+            {filteredTemplates.slice(0, tplVisibleCount).map((tpl) => {
               const active = tpl.id === activeTemplate.id;
+              const isFav = favoriteSet.has(tpl.id);
               return (
-                <button
+                <div
                   key={tpl.id}
-                  type="button"
-                  onClick={() => onSelectTemplate(tpl)}
-                  className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-white p-1.5 text-left transition-all dark:bg-[#111827] ${
+                  className={`group relative flex flex-col overflow-hidden rounded-xl border bg-white p-1.5 text-left transition-all dark:bg-[#111827] ${
                     active
                       ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/30'
                       : 'border-[#E5E7EB] hover:border-[#4F46E5]/50 dark:border-[#1F2937]'
                   }`}
                 >
-                  <div className="relative aspect-[4/5] w-full overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
-                    <TemplatePreviewCanvas template={tpl} defaultPhotoImg={defaultPhotoImg} maxEdge={220} />
+                  <button
+                    type="button"
+                    onClick={() => onSelectTemplate(tpl)}
+                    className="relative aspect-[4/5] w-full cursor-pointer overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800"
+                  >
+                    <TemplatePreviewCanvas template={tpl} defaultPhotoImg={defaultPhotoImg} maxEdge={200} />
                     {active && (
                       <span className="absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#4F46E5] text-white shadow">
                         <Check className="h-3 w-3 stroke-[2.5]" />
                       </span>
                     )}
-                  </div>
-                  <div className="mt-1.5 px-0.5">
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFavoriteTemplate(tpl.id);
+                    }}
+                    aria-label="ফেভারিট"
+                    className={`absolute top-2.5 left-2.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border backdrop-blur-xs transition-colors ${
+                      isFav
+                        ? 'border-rose-500 bg-rose-500 text-white'
+                        : 'border-white/30 bg-slate-900/55 text-white hover:bg-slate-900/80'
+                    }`}
+                  >
+                    <Heart className={`h-3 w-3 ${isFav ? 'fill-white' : ''}`} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectTemplate(tpl)}
+                    className="mt-1.5 cursor-pointer px-0.5 text-left"
+                  >
                     <div className="truncate text-[11.5px] font-bold text-[#0F172A] dark:text-slate-100">
                       {tpl.name}
                     </div>
-                    <div className="truncate text-[10px] text-[#64748B] dark:text-slate-400">{tpl.category}</div>
-                  </div>
-                </button>
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-[#64748B] dark:text-slate-400">
+                      <span className="truncate">{tpl.category}</span>
+                      <span className="shrink-0 font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {toBengaliNumber(downloadCounts[tpl.id] ?? 0)} ডাউনলোড
+                      </span>
+                    </div>
+                  </button>
+                </div>
               );
             })}
           </div>
+
+          {tplVisibleCount < filteredTemplates.length && (
+            <button
+              type="button"
+              onClick={() => setTplVisibleCount((c) => c + 24)}
+              className="w-full cursor-pointer rounded-xl border border-[#E5E7EB] bg-white py-2 text-xs font-bold text-[#4F46E5] hover:bg-indigo-50/50 dark:border-[#1F2937] dark:bg-[#111827] dark:text-indigo-300"
+            >
+              আরও টেমপ্লেট দেখুন ({toBengaliNumber(filteredTemplates.length - tplVisibleCount)}টি বাকি)
+            </button>
+          )}
         </div>
       )}
 
@@ -2227,6 +2747,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <span className="text-[#64748B] dark:text-slate-400">টেমপ্লেট</span>
                 <span className="max-w-[160px] truncate font-semibold text-[#0F172A] dark:text-slate-100">
                   {activeTemplate.name}
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[12.5px]">
+                <span className="text-[#64748B] dark:text-slate-400">এই কার্ড ডাউনলোড</span>
+                <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {toBengaliNumber(downloadCounts[activeTemplate.id] ?? 0)} বার
                 </span>
               </div>
             </div>
@@ -2301,6 +2827,21 @@ export function InspectorPanel(props: InspectorPanelProps) {
               />
             )}
 
+            {isDownloading && (
+              <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/30">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#4338CA] dark:text-indigo-300">
+                  <span>{downloadStage || 'রেন্ডারিং হচ্ছে...'}</span>
+                  <span className="tabular-nums">{toBengaliNumber(downloadProgress)}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-indigo-200/70 dark:bg-indigo-900/50">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#4F46E5] via-violet-500 to-emerald-500 transition-all duration-200"
+                    style={{ width: `${Math.max(8, downloadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2 pt-1">
               <button
                 type="button"
@@ -2311,7 +2852,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 {isDownloading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>{exportResolution.toUpperCase()} {exportFormat === 'jpeg' ? 'JPG' : 'PNG'} তৈরি হচ্ছে...</span>
+                    <span>
+                      {exportResolution.toUpperCase()} {exportFormat === 'jpeg' ? 'JPG' : 'PNG'} তৈরি হচ্ছে (
+                      {toBengaliNumber(downloadProgress)}%)
+                    </span>
                   </>
                 ) : downloadDone ? (
                   <>

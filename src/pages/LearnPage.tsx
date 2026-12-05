@@ -6,11 +6,13 @@ import {
   Keyboard,
   Layers,
   LayoutGrid,
+  Smartphone,
   Sparkles,
   Type,
 } from 'lucide-react';
 import { SiteFooter } from '../components/SiteFooter';
 import { SiteHeader } from '../components/SiteHeader';
+import { CARD_TEMPLATES, toBengaliNumber } from '../data/templates';
 import type { ViewMode } from '../types';
 
 interface LearnPageProps {
@@ -19,38 +21,39 @@ interface LearnPageProps {
   isDark: boolean;
   onToggleTheme: () => void;
   savedCount: number;
+  visitorCount?: number;
 }
 
 const GUIDE_CARDS = [
   {
     icon: Type,
-    title: '১. শিরোনাম, উক্তি ও হাইলাইট লিখুন',
-    desc: 'টেক্সট ট্যাবে গিয়ে মূল উক্তি বা সংবাদের শিরোনাম লিখুন। যেকোনো শব্দে ক্লিক করে অথবা টেক্সট সিলেক্ট করে “হাইলাইট করুন” বাটনে চাপলেই শব্দটি হাইলাইট রঙে ফুটে উঠবে।',
+    title: '১. শিরোনাম, উক্তি, বোল্ড/ইটালিক ও আউটলাইন',
+    desc: 'টেক্সট ও স্টাইল ট্যাবে গিয়ে বাংলা/ইংরেজি ফন্ট, বোল্ড ও ইটালিক, টেক্সট শ্যাডো ও আউটলাইন যোগ করুন। যেকোনো শব্দে ক্লিক করে হাইলাইট রঙ দিন।',
   },
   {
     icon: ImageIcon,
-    title: '২. ছবি আপলোড, হাত দিয়ে জুম ও সম্পূর্ণ সরানো',
-    desc: 'ছবি ট্যাব থেকে নতুন ছবি আপলোড করুন এবং ক্যানভাসের যেকোনো জায়গায় টেনে সরিয়ে নিন। দুই আঙুলে পিঞ্চ করে, কর্নার হ্যান্ডেল টেনে বা মাউস হুইল ঘুরিয়ে ছবিটি সহজেই জুম ইন ও জুম আউট করা যায়।',
+    title: '২. অ্যাডভান্সড ছবি এডিটর ও ব্যাকগ্রাউন্ড পরিবর্তন',
+    desc: 'ছবি আপলোড/ড্রপ করুন, ক্রপ ও রোটেট করুন, ব্রাইটনেস, কনট্রাস্ট ও স্যাচুরেশন অ্যাডজাস্ট করুন, বর্ডার ও গোল কোণা দিন এবং কাস্টম ব্যাকগ্রাউন্ড সেট করুন।',
   },
   {
     icon: Layers,
-    title: '৩. লেয়ার, শেপ, লোগো ও ফ্রি টেক্সট',
-    desc: 'লেয়ার ট্যাব থেকে প্রতিটি অংশ সামনে আনুন বা পিছনে পাঠান, লুকান বা লক করুন। স্টাইল ট্যাব থেকে জ্যামিতিক শেপ যোগ করুন এবং পেন্সিল টুল দিয়ে কার্ডের যেকোনো জায়গায় টেক্সট বসান।',
+    title: '৩. লেয়ার, শেপ, লোগো, ওয়াটারমার্ক ও ফ্রি টেক্সট',
+    desc: 'লেয়ার ট্যাব থেকে প্রতিটি অংশ সাজান। লোগো ট্যাব থেকে নিজস্ব ব্র্যান্ড ওয়াটারমার্ক, লোগো সাইজ ও পজিশন এবং একাধিক অতিরিক্ত ছবি যুক্ত করুন।',
   },
   {
     icon: LayoutGrid,
-    title: '৪. টেমপ্লেট বদল ও “আমার কাজ” সংরক্ষণ',
-    desc: 'এডিটরের টেমপ্লেট ট্যাব থেকে আপনার আপলোড করা ছবি অক্ষুণ্ণ রেখেই যেকোনো মুহূর্তে ডিজাইন বদলানো যায়। আপনার সব কাজ স্বয়ংক্রিয়ভাবে “আমার কাজ” পেজে সংরক্ষিত থাকে।',
+    title: '৪. ৩৪০+ টেমপ্লেট, ফেভারিট ও কাস্টম টেমপ্লেট নির্মাতা',
+    desc: '১৪+ ক্যাটাগরির রেডিমেড টেমপ্লেট থেকে বেছে নিন বা নিজের ব্যাকগ্রাউন্ড, টেক্সট ও লোগো দিয়ে কাস্টম টেমপ্লেট বানিয়ে সংরক্ষণ করুন।',
   },
   {
     icon: Download,
-    title: '৫. 4K, 2K, HD ও 720p PNG / JPG ডাউনলোড',
-    desc: 'ডানদিকে উপরে “ডাউনলোড” বাটনে ক্লিক করে অথবা এক্সপোর্ট ট্যাব থেকে 4K, 2K, HD বা 720p রেজোলিউশন এবং PNG / JPG ফরম্যাট বেছে নিয়ে কার্ড সেভ করুন।',
+    title: '৫. 4K, 2K, HD ও 720p PNG / JPG ডাউনলোড ও হিস্ট্রি',
+    desc: 'ডানদিকে উপরে “ডাউনলোড” বাটনে ক্লিক করে কোয়ালিটি বেছে নিন। আপনার সব প্রজেক্ট অটো-সেভ হয় এবং “আমার কাজ” পেজে ডাউনলোড হিস্ট্রি সংরক্ষিত থাকে।',
   },
   {
-    icon: Keyboard,
-    title: '৬. দ্রুত কাজের কীবোর্ড শর্টকাট',
-    desc: 'Ctrl+Z (আনডু), Ctrl+Y (রিডু), Ctrl+S (সেভ), Ctrl+V (ছবি পেস্ট), Space চেপে ধরে ক্যানভাস সরানো এবং অ্যারো কী দিয়ে নির্বাচিত লেয়ার সূক্ষ্মভাবে সরানো যায়।',
+    icon: Smartphone,
+    title: '৬. মোবাইল অ্যাপ হিসেবে ইনস্টল (PWA) ও শর্টকাট',
+    desc: 'ব্রাউজার বা হেডারের “ইনস্টল অ্যাপ” বাটনে ক্লিক করে Nishat Studio মোবাইল/ডেস্কটপে অ্যাপ হিসেবে ইনস্টল ও অফলাইনে ব্যবহার করতে পারবেন।',
   },
 ];
 
@@ -60,15 +63,17 @@ export function LearnPage({
   isDark,
   onToggleTheme,
   savedCount,
+  visitorCount = 0,
 }: LearnPageProps) {
   return (
-    <div className="flex min-h-screen flex-col bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0B0F19] dark:text-slate-100">
+    <div className="flex min-h-screen flex-col bg-[#F7F8FA] text-[#0F172A] transition-colors duration-300 dark:bg-[#0B0F19] dark:text-slate-100">
       <SiteHeader
         currentView={currentView}
         onNavigate={onNavigate}
         isDark={isDark}
         onToggleTheme={onToggleTheme}
         savedCount={savedCount}
+        visitorCount={visitorCount}
       />
 
       <main className="mx-auto w-full max-w-[1040px] flex-1 px-4 py-10 sm:px-6">
@@ -81,7 +86,8 @@ export function LearnPage({
           কীভাবে Nishat Studio ব্যবহার করবেন
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#64748B] dark:text-slate-400">
-          ধাপে ধাপে নিচের নির্দেশনা অনুসরণ করে কয়েক মিনিটেই তৈরি করুন পেশাদার বাংলা উক্তি, মতামত ও সংবাদ ফটোকার্ড।
+          ধাপে ধাপে নিচের নির্দেশনা অনুসরণ করে কয়েক মিনিটেই তৈরি করুন পেশাদার বাংলা উক্তি, রাজনৈতিক পোস্টার,
+          দিবসের শুভেচ্ছা ও সংবাদ ফটোকার্ড।
         </p>
 
         <section className="mt-7 rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-6 dark:border-[#1F2937] dark:bg-[#111827]">
@@ -90,9 +96,10 @@ export function LearnPage({
             <span>Nishat Studio সম্পর্কে (About)</span>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-[#475569] dark:text-slate-300">
-            Nishat Studio হলো বাংলা ও ইংরেজি ফটোকার্ড, উক্তি পোস্টার এবং সংবাদ কার্ড তৈরির একটি সম্পূর্ণ ওয়েব-ভিত্তিক
-            ডিজাইন স্টুডিও। কোনো ধরনের লগইন বা রেজিস্ট্রেশন ছাড়াই মোবাইল ও ডেস্কটপ ব্রাউজার থেকে সরাসরি কার্ড ডিজাইন,
-            হাত দিয়ে ছবি জুম ও পজিশনিং, ছবি ক্রপ ও রোটেশন এবং 4K, 2K, HD ও 720p মানের PNG / JPG এক্সপোর্ট করা যায়।
+            Nishat Studio হলো বাংলা ও ইংরেজি ফটোকার্ড, পোস্টার এবং সংবাদ কার্ড তৈরির একটি সম্পূর্ণ ওয়েব-ভিত্তিক
+            ডিজাইন স্টুডিও। কোনো ধরনের লগইন ছাড়াই {toBengaliNumber(CARD_TEMPLATES.length)}+ টেমপ্লেট,
+            ছবি অ্যাডজাস্টমেন্ট (ব্রাইটনেস/কনট্রাস্ট/স্যাচুরেশন), কাস্টম ওয়াটারমার্ক ও 4K মানের PNG / JPG
+            এক্সপোর্ট উপভোগ করুন।
           </p>
         </section>
 
@@ -114,7 +121,18 @@ export function LearnPage({
           })}
         </div>
 
-        <div className="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E5E7EB] bg-white p-6 dark:border-[#1F2937] dark:bg-[#111827]">
+        <section className="mt-8 rounded-2xl border border-[#E5E7EB] bg-white p-5 dark:border-[#1F2937] dark:bg-[#111827]">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A] dark:text-white">
+            <Keyboard className="h-4 w-4 text-[#4F46E5]" />
+            <span>দ্রুত কাজের কীবোর্ড শর্টকাট</span>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-[#64748B] dark:text-slate-400">
+            Ctrl+Z (আনডু) · Ctrl+Y (রিডু) · Ctrl+S (সেভ) · Ctrl+V (ছবি পেস্ট) · Space + Drag (ক্যানভাস সরানো) ·
+            Arrow Keys (নির্বাচিত লেয়ার সূক্ষ্মভাবে সরানো)
+          </p>
+        </section>
+
+        <div className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E5E7EB] bg-white p-6 dark:border-[#1F2937] dark:bg-[#111827]">
           <div>
             <h2 className="text-lg font-bold text-[#0F172A] dark:text-white">
               এখনই নিজের ফটোকার্ড তৈরি করুন

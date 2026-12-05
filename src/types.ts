@@ -12,6 +12,7 @@ export type ExportFormat = 'png' | 'jpeg';
 export type ExportResolution = '720p' | 'hd' | '2k' | '4k';
 
 export type DecorShapeType = 'circle' | 'rect' | 'pill' | 'star' | 'ring' | 'diamond' | 'line';
+export type WatermarkPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'center' | 'tiled';
 
 export type LayerId = string;
 
@@ -98,6 +99,15 @@ export interface LogoSettings {
   hideDefaultBrand: boolean;
 }
 
+export interface WatermarkSettings {
+  enabled: boolean;
+  text: string;
+  opacity: number;
+  position: WatermarkPosition;
+  color: string;
+  fontSize: number;
+}
+
 export interface CustomTextItem {
   id: string;
   text: string;
@@ -108,6 +118,11 @@ export interface CustomTextItem {
   bgColor: string;
   fontId?: string;
   align?: HeadlineAlign;
+  bold?: boolean;
+  italic?: boolean;
+  shadow?: boolean;
+  strokeWidth?: number;
+  strokeColor?: string;
 }
 
 export interface ExtraImageItem {
@@ -119,6 +134,8 @@ export interface ExtraImageItem {
   widthPercent: number;
   opacity: number;
   borderRadius: number;
+  borderWidth?: number;
+  borderColor?: string;
 }
 
 export interface DecorShapeItem {
@@ -227,6 +244,15 @@ export interface CardTemplate {
   defaultHighlightText: string;
   defaultFontId: string;
   defaultQuoteSettings?: Partial<QuoteSettings>;
+  defaultLogoSettings?: Partial<LogoSettings>;
+  defaultCustomTexts?: CustomTextItem[];
+  defaultBackgroundImageSrc?: string;
+  isPopular?: boolean;
+  isNew?: boolean;
+  popularityScore?: number;
+  createdAt?: number;
+  tags?: string[];
+  isCustom?: boolean;
 }
 
 export interface CardSnapshot {
@@ -244,6 +270,10 @@ export interface CardSnapshot {
   textColor: string;
   highlightColor: string;
   headlineAlign: HeadlineAlign;
+  headlineBold?: boolean;
+  headlineItalic?: boolean;
+  headlineStrokeWidth?: number;
+  headlineStrokeColor?: string;
   photoSrc: string;
   photoOriginalSrc?: string;
   photoDeleted: boolean;
@@ -252,6 +282,14 @@ export interface CardSnapshot {
   photoPanY: number;
   photoRotation: number;
   photoCrop: PhotoCrop | null;
+  photoBrightness?: number;
+  photoContrast?: number;
+  photoSaturation?: number;
+  photoBorderWidth?: number;
+  photoBorderColor?: string;
+  photoCornerRadius?: number;
+  backgroundImageSrc?: string;
+  backgroundColorOverride?: string;
   templatePhotoTransforms?: Record<string, PhotoTransform>;
   websiteUrl: string;
   dateText: string;
@@ -261,6 +299,7 @@ export interface CardSnapshot {
   quoteSettings: QuoteSettings;
   subheading: SubheadingSettings;
   logoSettings: LogoSettings;
+  watermark?: WatermarkSettings;
   customTexts: CustomTextItem[];
   extraImages: ExtraImageItem[];
   decorShapes: DecorShapeItem[];
@@ -276,7 +315,28 @@ export interface SavedProject {
   templateId: string;
   createdAt: number;
   updatedAt: number;
+  isFavorite?: boolean;
   snapshot: CardSnapshot;
+}
+
+export interface DownloadHistoryItem {
+  id: string;
+  projectId?: string;
+  projectName: string;
+  templateId: string;
+  templateName: string;
+  format: ExportFormat;
+  resolution: ExportResolution;
+  timestamp: number;
+  thumbnailDataUrl?: string;
+}
+
+export type ToastVariant = 'success' | 'error' | 'info';
+
+export interface ToastItem {
+  id: string;
+  type: ToastVariant;
+  message: string;
 }
 
 export interface SnapState {
