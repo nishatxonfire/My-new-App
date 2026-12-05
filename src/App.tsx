@@ -26,7 +26,6 @@ import { InspectorPanel, type InspectorPanelProps } from './components/Inspector
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PhotoCropModal } from './components/PhotoCropModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
-import { TemplatePreviewModal } from './components/TemplatePreviewModal';
 import { ToastContainer } from './components/ToastContainer';
 import { WelcomeModal } from './components/WelcomeModal';
 import {
@@ -77,6 +76,7 @@ import {
 } from './utils/canvasRenderer';
 import { validateAndReadImageFile, validateFontFile } from './utils/security';
 import {
+  loadCachedSiteStats,
   registerSiteVisit,
   trackTemplateDownload,
   type SiteAnalyticsStats,
@@ -271,7 +271,6 @@ interface RouteState {
   returnView: ViewMode;
   galleryCategory: string;
   homeCategory: string;
-  previewTemplateId: string | null;
   __idx?: number;
 }
 
@@ -284,7 +283,6 @@ function readInitialRouteFromHash(): RouteState {
         returnView: 'templates',
         galleryCategory: 'সব',
         homeCategory: 'সব',
-        previewTemplateId: null,
       };
     }
     const params = new URLSearchParams(hash);
@@ -300,7 +298,6 @@ function readInitialRouteFromHash(): RouteState {
       returnView,
       galleryCategory,
       homeCategory,
-      previewTemplateId: null,
     };
   } catch {
     return {
@@ -308,7 +305,6 @@ function readInitialRouteFromHash(): RouteState {
       returnView: 'templates',
       galleryCategory: 'সব',
       homeCategory: 'সব',
-      previewTemplateId: null,
     };
   }
 }
@@ -356,7 +352,6 @@ export default function App() {
   const [galleryVisibleCount, setGalleryVisibleCount] = useState<number>(24);
   const [homeCategoryFilter, setHomeCategoryFilter] = useState<string>(initialRoute.homeCategory);
   const [homeSearchQuery, setHomeSearchQuery] = useState<string>('');
-  const [previewTemplate, setPreviewTemplate] = useState<CardTemplate | null>(null);
   const [customCreatorOpen, setCustomCreatorOpen] = useState(false);
 
   const historyIdxRef = useRef<number>(0);
@@ -367,7 +362,6 @@ export default function App() {
     returnView: editorReturnView,
     galleryCategory: galleryCategoryFilter,
     homeCategory: homeCategoryFilter,
-    previewTemplateId: previewTemplate?.id ?? null,
   };
 
   const [customFonts, setCustomFonts] = useState<FontPreset[]>([]);
@@ -411,12 +405,7 @@ export default function App() {
     }
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [siteStats, setSiteStats] = useState<SiteAnalyticsStats>({
-    uniqueVisitors: 0,
-    totalVisits: 0,
-    totalDownloads: 0,
-    downloadsByTemplate: {},
-  });
+  const [siteStats, setSiteStats] = useState<SiteAnalyticsStats>(() => loadCachedSiteStats());
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -564,9 +553,6 @@ export default function App() {
     };
   }, []);
 
-  const customTemplatesRef = useRef(customTemplates);
-  customTemplatesRef.current = customTemplates;
-
   useEffect(() => {
     const startRoute: RouteState = {
       ...routeRef.current,
@@ -596,14 +582,6 @@ export default function App() {
       setGalleryCategoryFilter(nextGalleryCat);
       setHomeCategoryFilter(nextHomeCat);
 
-      if (state.previewTemplateId) {
-        const allTpls = [...customTemplatesRef.current, ...CARD_TEMPLATES];
-        const found = allTpls.find((t) => t.id === state.previewTemplateId) ?? null;
-        setPreviewTemplate(found);
-      } else {
-        setPreviewTemplate(null);
-      }
-
       if (nextView !== 'editor') {
         const savedY = scrollMemoryRef.current[nextView] ?? 0;
         window.requestAnimationFrame(() => {
@@ -632,8 +610,6 @@ export default function App() {
         (nextView === 'editor' && prev.view !== 'editor' ? prev.view : prev.returnView);
       const nextGalleryCat = overrides?.galleryCategory ?? prev.galleryCategory;
       const nextHomeCat = overrides?.homeCategory ?? prev.homeCategory;
-      const nextPreviewId =
-        overrides && 'previewTemplateId' in overrides ? overrides.previewTemplateId ?? null : null;
 
       setCurrentView(nextView);
       setEditorReturnView(nextReturn);
@@ -642,9 +618,6 @@ export default function App() {
       }
       if (overrides?.homeCategory !== undefined) {
         setHomeCategoryFilter(nextHomeCat);
-      }
-      if (!nextPreviewId) {
-        setPreviewTemplate(null);
       }
 
       const nextIdx =
@@ -656,7 +629,6 @@ export default function App() {
         returnView: nextReturn,
         galleryCategory: nextGalleryCat,
         homeCategory: nextHomeCat,
-        previewTemplateId: nextPreviewId,
         __idx: nextIdx,
       };
 
@@ -707,31 +679,6 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, []);
-
-  const handleOpenPreview = useCallback((tpl: CardTemplate) => {
-    setPreviewTemplate(tpl);
-    const nextIdx = historyIdxRef.current + 1;
-    historyIdxRef.current = nextIdx;
-    const nextRoute: RouteState = {
-      ...routeRef.current,
-      previewTemplateId: tpl.id,
-      __idx: nextIdx,
-    };
-    try {
-      window.history.pushState(nextRoute, '', buildHashFromRoute(nextRoute));
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const handleClosePreview = useCallback(() => {
-    const curState = window.history.state as RouteState | null;
-    if (curState?.previewTemplateId && historyIdxRef.current > 0) {
-      window.history.back();
-      return;
-    }
-    setPreviewTemplate(null);
   }, []);
 
   const handleExitEditor = useCallback(() => {
@@ -1023,15 +970,13 @@ export default function App() {
       // Each new template/project starts completely isolated with its own default photo and settings
       // so changing the picture in one card never modifies default photos in other templates or projects.
       const newSnap = createSnapshotFromTemplate(tpl);
-      const curState = window.history.state as RouteState | null;
-      const replacePreview = Boolean(curState?.previewTemplateId);
       const returnTarget = routeRef.current.view !== 'editor' ? routeRef.current.view : editorReturnView;
 
       if (projects.length >= 50) {
         setSnapshot(newSnap);
         setUndoStack([]);
         setRedoStack([]);
-        navigateTo('editor', { returnView: returnTarget, previewTemplateId: null }, replacePreview ? 'replace' : 'push');
+        navigateTo('editor', { returnView: returnTarget });
         showToast('৫০টি প্রজেক্ট পূর্ণ — বর্তমান এডিটরে টেমপ্লেট খোলা হয়েছে', 'info');
         return;
       }
@@ -1059,7 +1004,7 @@ export default function App() {
       setStageZoomPercent(100);
       setStagePanX(0);
       setStagePanY(0);
-      navigateTo('editor', { returnView: returnTarget, previewTemplateId: null }, replacePreview ? 'replace' : 'push');
+      navigateTo('editor', { returnView: returnTarget });
     },
     [projects.length, editorReturnView, navigateTo, showToast],
   );
@@ -1512,7 +1457,7 @@ export default function App() {
       };
       setDownloadHistory((prev) => [historyEntry, ...prev].slice(0, 30));
 
-      // Record download on server & update local count immediately
+      // Record download immediately in local cache & sync to server
       setSiteStats((prev) => ({
         ...prev,
         totalDownloads: prev.totalDownloads + 1,
@@ -1522,7 +1467,7 @@ export default function App() {
         },
       }));
       void trackTemplateDownload(activeTemplate.id).then((stats) => {
-        if (stats) setSiteStats(stats);
+        setSiteStats(stats);
       });
 
       setDownloadProgress(100);
@@ -2436,15 +2381,6 @@ export default function App() {
     <>
       <OfflineIndicator />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      <TemplatePreviewModal
-        template={previewTemplate}
-        defaultPhotoImg={defaultPhotoImg}
-        isFavorite={previewTemplate ? favoriteTemplateIds.includes(previewTemplate.id) : false}
-        downloadCount={previewTemplate ? siteStats.downloadsByTemplate[previewTemplate.id] ?? 0 : 0}
-        onToggleFavorite={handleToggleFavoriteTemplate}
-        onUseTemplate={handleUseTemplate}
-        onClose={handleClosePreview}
-      />
       <CustomTemplateModal
         open={customCreatorOpen}
         defaultPhotoImg={defaultPhotoImg}
@@ -2470,6 +2406,7 @@ export default function App() {
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
           visitorCount={siteStats.uniqueVisitors}
+          totalVisits={siteStats.totalVisits}
           downloadCounts={siteStats.downloadsByTemplate}
           defaultPhotoImg={defaultPhotoImg}
           projects={projects}
@@ -2501,6 +2438,7 @@ export default function App() {
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
           visitorCount={siteStats.uniqueVisitors}
+          totalVisits={siteStats.totalVisits}
           downloadCounts={siteStats.downloadsByTemplate}
           totalDownloads={siteStats.totalDownloads}
           defaultPhotoImg={defaultPhotoImg}
@@ -2515,7 +2453,6 @@ export default function App() {
           visibleCount={galleryVisibleCount}
           onChangeVisibleCount={setGalleryVisibleCount}
           onUseTemplate={handleUseTemplate}
-          onPreviewTemplate={handleOpenPreview}
           onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
           onOpenCustomCreator={() => setCustomCreatorOpen(true)}
           onDeleteCustomTemplate={handleDeleteCustomTemplate}
@@ -2535,6 +2472,7 @@ export default function App() {
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
           visitorCount={siteStats.uniqueVisitors}
+          totalVisits={siteStats.totalVisits}
           downloadCounts={siteStats.downloadsByTemplate}
           totalDownloads={siteStats.totalDownloads}
           defaultPhotoImg={defaultPhotoImg}
@@ -2545,7 +2483,6 @@ export default function App() {
           searchQuery={homeSearchQuery}
           onChangeSearchQuery={setHomeSearchQuery}
           onUseTemplate={handleUseTemplate}
-          onPreviewTemplate={handleOpenPreview}
           onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
           onOpenCustomCreator={() => setCustomCreatorOpen(true)}
           onSelectCategoryGoGallery={(cat) => {
@@ -2568,6 +2505,7 @@ export default function App() {
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
           visitorCount={siteStats.uniqueVisitors}
+          totalVisits={siteStats.totalVisits}
         />
         {globalOverlays}
       </>
@@ -3035,6 +2973,7 @@ export default function App() {
               : 'ক্যাটাগরি গ্যালারিতে ফিরুন'
         }
         visitorCount={siteStats.uniqueVisitors}
+        totalVisits={siteStats.totalVisits}
       />
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">

@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 
 interface PersistedAnalytics {
   salt: string;
@@ -65,13 +65,8 @@ function loadAnalyticsSync(): PersistedAnalytics {
 const state = loadAnalyticsSync();
 const visitorSet = new Set<string>(state.visitorHashes);
 
-let writeQueue: Promise<void> = Promise.resolve();
-let persistTimer: NodeJS.Timeout | null = null;
-
-function schedulePersist(): void {
-  if (persistTimer) return;
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
+function persistAnalyticsNow(): void {
+  try {
     const snapshot: PersistedAnalytics = {
       salt: state.salt,
       visitorHashes: Array.from(visitorSet).slice(-MAX_STORED_VISITORS),
@@ -80,31 +75,66 @@ function schedulePersist(): void {
       downloadsByTemplate: { ...state.downloadsByTemplate },
       updatedAt: Date.now(),
     };
-    writeQueue = writeQueue
-      .then(async () => {
-        await fs.promises.mkdir(DATA_DIR, { recursive: true });
-        const tmpFile = path.resolve(DATA_DIR, 'analytics.json.tmp');
-        await fs.promises.writeFile(tmpFile, JSON.stringify(snapshot), 'utf8');
-        await fs.promises.rename(tmpFile, DATA_FILE);
-      })
-      .catch(() => {
-        // Ignore transient disk write failures
-      });
-  }, 150);
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpFile = path.resolve(DATA_DIR, 'analytics.json.tmp');
+    fs.writeFileSync(tmpFile, JSON.stringify(snapshot), 'utf8');
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch {
+    // Ignore transient disk write failures
+  }
+}
+
+function normalizeIpToken(rawIp: string): string {
+  let ip = rawIp.trim().replace(/^::ffff:/i, '');
+  // Strip port if IPv4:port
+  const ipv4PortMatch = ip.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (ipv4PortMatch) {
+    ip = ipv4PortMatch[1];
+  }
+  return ip;
 }
 
 function extractClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  let raw = '';
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    raw = forwarded.split(',')[0].trim();
-  } else if (Array.isArray(forwarded) && forwarded.length > 0) {
-    raw = String(forwarded[0]).split(',')[0].trim();
-  } else {
-    raw = req.ip || req.socket.remoteAddress || 'unknown';
+  const candidates: string[] = [];
+
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) {
+    candidates.push(cfIp);
   }
-  const normalized = raw.replace(/^::ffff:/i, '').trim();
-  return normalized || 'unknown';
+
+  const trueClientIp = req.headers['true-client-ip'];
+  if (typeof trueClientIp === 'string' && trueClientIp.trim()) {
+    candidates.push(trueClientIp);
+  }
+
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    for (const part of forwarded.split(',')) {
+      if (part.trim()) candidates.push(part);
+    }
+  } else if (Array.isArray(forwarded)) {
+    for (const entry of forwarded) {
+      for (const part of String(entry).split(',')) {
+        if (part.trim()) candidates.push(part);
+      }
+    }
+  }
+
+  const realIp = req.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    candidates.push(realIp);
+  }
+
+  if (req.ip) candidates.push(req.ip);
+  if (req.socket.remoteAddress) candidates.push(req.socket.remoteAddress);
+
+  for (const raw of candidates) {
+    const normalized = normalizeIpToken(raw);
+    if (normalized && normalized !== 'unknown') {
+      return normalized;
+    }
+  }
+  return 'unknown';
 }
 
 function hashIp(ip: string): string {
@@ -121,7 +151,7 @@ function allowDownloadEvent(ipHash: string): boolean {
     downloadRateBuckets.set(ipHash, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  if (bucket.count >= 60) {
+  if (bucket.count >= 120) {
     return false;
   }
   bucket.count += 1;
@@ -170,7 +200,7 @@ async function startServer(): Promise<void> {
       visitorSet.add(ipHash);
     }
     state.totalVisits += 1;
-    schedulePersist();
+    persistAnalyticsNow();
 
     res.json(publicStatsPayload(isNew));
   });
@@ -196,10 +226,12 @@ async function startServer(): Promise<void> {
 
     state.downloadsByTemplate[rawId] = (state.downloadsByTemplate[rawId] ?? 0) + 1;
     state.totalDownloads += 1;
-    schedulePersist();
+    persistAnalyticsNow();
 
     res.json(publicStatsPayload());
   });
+
+  const httpServer = http.createServer(app);
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -212,14 +244,21 @@ async function startServer(): Promise<void> {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
+    const hmrEnabled = process.env.DISABLE_HMR !== 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrEnabled,
+        ws: { server: httpServer },
+        watch: hmrEnabled ? undefined : null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Nishat Studio server running on http://0.0.0.0:${PORT}`);
   });
 }

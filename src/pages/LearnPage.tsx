@@ -22,6 +22,7 @@ interface LearnPageProps {
   onToggleTheme: () => void;
   savedCount: number;
   visitorCount?: number;
+  totalVisits?: number;
 }
 
 const GUIDE_CARDS = [
@@ -64,6 +65,7 @@ export function LearnPage({
   onToggleTheme,
   savedCount,
   visitorCount = 0,
+  totalVisits = 0,
 }: LearnPageProps) {
   return (
     <div className="flex min-h-screen flex-col bg-[#F7F8FA] text-[#0F172A] transition-colors duration-300 dark:bg-[#0B0F19] dark:text-slate-100">
@@ -74,6 +76,7 @@ export function LearnPage({
         onToggleTheme={onToggleTheme}
         savedCount={savedCount}
         visitorCount={visitorCount}
+        totalVisits={totalVisits}
       />
 
       <main className="mx-auto w-full max-w-[1040px] flex-1 px-4 py-10 sm:px-6">

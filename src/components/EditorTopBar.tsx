@@ -42,6 +42,7 @@ interface EditorTopBarProps {
   onBack?: () => void;
   backLabel?: string;
   visitorCount?: number;
+  totalVisits?: number;
 }
 
 export function EditorTopBar({
@@ -68,6 +69,7 @@ export function EditorTopBar({
   onBack,
   backLabel,
   visitorCount = 0,
+  totalVisits = 0,
 }: EditorTopBarProps) {
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(projectName);
@@ -278,14 +280,19 @@ export function EditorTopBar({
         </button>
 
         <div
-          title="IP অ্যাড্রেসের মাধ্যমে মোট ইউনিক ভিজিটর সংখ্যা"
-          aria-label={`মোট সাইট ভিজিটর ${toBengaliNumber(visitorCount)}`}
-          className="hidden h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-50/80 px-2.5 text-[11.5px] font-bold text-emerald-700 tabular-nums sm:inline-flex dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300"
+          title={`IP অনুযায়ী ইউনিক ভিজিটর: ${toBengaliNumber(visitorCount)} জন · মোট ভিজিট: ${toBengaliNumber(Math.max(visitorCount, totalVisits))} বার`}
+          aria-label={`মোট ইউনিক ভিজিটর ${toBengaliNumber(visitorCount)}, মোট ভিজিট ${toBengaliNumber(Math.max(visitorCount, totalVisits))}`}
+          className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-50/80 px-2 text-[11.5px] font-bold text-emerald-700 tabular-nums sm:h-9 sm:gap-1.5 sm:px-2.5 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
           <Users className="h-3.5 w-3.5 shrink-0" />
           <span className="hidden xl:inline">ভিজিটর:</span>
           <span>{toBengaliNumber(visitorCount)}</span>
+          {totalVisits > 0 && (
+            <span className="hidden text-[10.5px] font-semibold text-emerald-600/90 xl:inline dark:text-emerald-300/80">
+              · {toBengaliNumber(totalVisits)}
+            </span>
+          )}
         </div>
       </div>
 

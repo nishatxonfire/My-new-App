@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   ArrowRight,
   Download,
-  Eye,
   Heart,
   Layers,
   Plus,
@@ -27,6 +26,7 @@ interface TemplatesPageProps {
   onToggleTheme: () => void;
   savedCount: number;
   visitorCount?: number;
+  totalVisits?: number;
   downloadCounts?: Record<string, number>;
   totalDownloads?: number;
   defaultPhotoImg: HTMLImageElement | null;
@@ -42,7 +42,6 @@ interface TemplatesPageProps {
   onChangeVisibleCount?: (count: number) => void;
   initialCategory?: string;
   onUseTemplate: (template: CardTemplate) => void;
-  onPreviewTemplate: (template: CardTemplate) => void;
   onToggleFavoriteTemplate: (templateId: string) => void;
   onOpenCustomCreator: () => void;
   onDeleteCustomTemplate: (templateId: string) => void;
@@ -57,6 +56,7 @@ export function TemplatesPage({
   onToggleTheme,
   savedCount,
   visitorCount = 0,
+  totalVisits = 0,
   downloadCounts = {},
   totalDownloads = 0,
   defaultPhotoImg,
@@ -72,7 +72,6 @@ export function TemplatesPage({
   onChangeVisibleCount,
   initialCategory,
   onUseTemplate,
-  onPreviewTemplate,
   onToggleFavoriteTemplate,
   onOpenCustomCreator,
   onDeleteCustomTemplate,
@@ -155,6 +154,7 @@ export function TemplatesPage({
         onToggleTheme={onToggleTheme}
         savedCount={savedCount}
         visitorCount={visitorCount}
+        totalVisits={totalVisits}
       />
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 sm:px-6">
@@ -169,7 +169,7 @@ export function TemplatesPage({
             </h1>
             <p className="mt-1 text-sm text-[#64748B] dark:text-slate-400">
               মোট {toBengaliNumber(allTemplates.length)}টি প্রফেশনাল বাংলা ও ইংরেজি ফটোকার্ড টেমপ্লেট —
-              প্রিভিউ দেখুন বা সরাসরি এডিট শুরু করুন।
+              পছন্দের কার্ডে ক্লিক করে সরাসরি এডিট শুরু করুন।
             </p>
           </div>
 
@@ -357,8 +357,8 @@ export function TemplatesPage({
                     <div className="relative flex aspect-[4/4.4] w-full items-center justify-center overflow-hidden bg-[#F1F5F9] p-3 dark:bg-[#0B0F19]">
                       <button
                         type="button"
-                        onClick={() => onPreviewTemplate(tpl)}
-                        aria-label={`${tpl.name} প্রিভিউ`}
+                        onClick={() => onUseTemplate(tpl)}
+                        aria-label={`${tpl.name} এডিট করুন`}
                         className="h-full w-full cursor-pointer overflow-hidden rounded-xl shadow-sm transition-transform duration-200 group-hover:scale-[1.02]"
                       >
                         <TemplatePreviewCanvas
@@ -402,19 +402,6 @@ export function TemplatesPage({
                           }`}
                         >
                           <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-white' : ''}`} />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreviewTemplate(tpl);
-                          }}
-                          title="বড় প্রিভিউ দেখুন"
-                          aria-label="বড় প্রিভিউ দেখুন"
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/25 bg-slate-900/65 text-white backdrop-blur-md transition-colors hover:bg-slate-900/90"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
                         </button>
 
                         {tpl.isCustom && (

@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   ArrowRight,
   Download,
-  Eye,
   FolderOpen,
   Heart,
   Layers,
@@ -31,6 +30,7 @@ interface HomePageProps {
   onToggleTheme: () => void;
   savedCount: number;
   visitorCount?: number;
+  totalVisits?: number;
   downloadCounts?: Record<string, number>;
   totalDownloads?: number;
   defaultPhotoImg: HTMLImageElement | null;
@@ -41,7 +41,6 @@ interface HomePageProps {
   searchQuery?: string;
   onChangeSearchQuery?: (query: string) => void;
   onUseTemplate: (template: CardTemplate) => void;
-  onPreviewTemplate: (template: CardTemplate) => void;
   onToggleFavoriteTemplate: (templateId: string) => void;
   onOpenCustomCreator: () => void;
   onSelectCategoryGoGallery: (category: string) => void;
@@ -72,6 +71,7 @@ export function HomePage({
   onToggleTheme,
   savedCount,
   visitorCount = 0,
+  totalVisits = 0,
   downloadCounts = {},
   totalDownloads = 0,
   defaultPhotoImg,
@@ -82,7 +82,6 @@ export function HomePage({
   searchQuery: controlledSearch,
   onChangeSearchQuery,
   onUseTemplate,
-  onPreviewTemplate,
   onToggleFavoriteTemplate,
   onOpenCustomCreator,
   onSelectCategoryGoGallery,
@@ -125,6 +124,7 @@ export function HomePage({
         onToggleTheme={onToggleTheme}
         savedCount={savedCount}
         visitorCount={visitorCount}
+        totalVisits={totalVisits}
       />
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 sm:py-8">
@@ -239,7 +239,7 @@ export function HomePage({
                 জনপ্রিয় ও বাছাইকৃত টেমপ্লেট
               </h2>
               <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-slate-400">
-                ক্যাটাগরি বেছে নিন অথবা প্রিভিউ ও এডিটরের জন্য কার্ডে ক্লিক করুন।
+                ক্যাটাগরি বেছে নিন অথবা সরাসরি এডিট করতে কার্ডে ক্লিক করুন।
               </p>
             </div>
 
@@ -313,8 +313,8 @@ export function HomePage({
                     <div className="relative flex aspect-[4/4.35] w-full items-center justify-center overflow-hidden bg-[#F1F5F9] p-3 dark:bg-[#0B0F19]">
                       <button
                         type="button"
-                        onClick={() => onPreviewTemplate(tpl)}
-                        aria-label={`${tpl.name} বড় প্রিভিউ`}
+                        onClick={() => onUseTemplate(tpl)}
+                        aria-label={`${tpl.name} এডিট করুন`}
                         className="h-full w-full cursor-pointer overflow-hidden rounded-xl shadow-sm transition-transform duration-200 group-hover:scale-[1.02]"
                       >
                         <TemplatePreviewCanvas template={tpl} defaultPhotoImg={defaultPhotoImg} maxEdge={360} />
@@ -350,18 +350,6 @@ export function HomePage({
                           }`}
                         >
                           <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-white' : ''}`} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreviewTemplate(tpl);
-                          }}
-                          title="বড় প্রিভিউ"
-                          aria-label="বড় প্রিভিউ"
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/25 bg-slate-900/65 text-white backdrop-blur-md transition-colors hover:bg-slate-900/90"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>

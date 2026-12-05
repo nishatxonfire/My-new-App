@@ -28,6 +28,7 @@ interface MyWorkPageProps {
   onToggleTheme: () => void;
   savedCount: number;
   visitorCount?: number;
+  totalVisits?: number;
   downloadCounts?: Record<string, number>;
   defaultPhotoImg: HTMLImageElement | null;
   projects: SavedProject[];
@@ -49,6 +50,7 @@ export function MyWorkPage({
   onToggleTheme,
   savedCount,
   visitorCount = 0,
+  totalVisits = 0,
   downloadCounts = {},
   defaultPhotoImg,
   projects,
@@ -116,6 +118,7 @@ export function MyWorkPage({
         onToggleTheme={onToggleTheme}
         savedCount={savedCount}
         visitorCount={visitorCount}
+        totalVisits={totalVisits}
       />
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 sm:px-6">
