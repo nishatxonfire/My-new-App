@@ -23,11 +23,47 @@ import type {
   RectBox,
   RenderResult,
   SnapState,
+  SocialIconItem,
+  SocialPlatform,
   SubheadingSettings,
   TemplatePalette,
   TextHighlight,
   WatermarkSettings,
 } from '../types';
+
+const silhouetteCache = new WeakMap<HTMLImageElement, { key: string; canvas: HTMLCanvasElement }>();
+const backdropCache = new Map<string, HTMLCanvasElement>();
+let currentRenderIsExport = false;
+
+function getCachedBackdrop(
+  key: string,
+  w: number,
+  h: number,
+  paint: (offCtx: CanvasRenderingContext2D, cw: number, ch: number) => void,
+): HTMLCanvasElement | null {
+  if (currentRenderIsExport || typeof document === 'undefined' || w <= 0 || h <= 0) return null;
+  const cw = Math.max(1, Math.round(w));
+  const ch = Math.max(1, Math.round(h));
+  const fullKey = `${key}:${cw}x${ch}`;
+  const hit = backdropCache.get(fullKey);
+  if (hit) {
+    backdropCache.delete(fullKey);
+    backdropCache.set(fullKey, hit);
+    return hit;
+  }
+  const off = document.createElement('canvas');
+  off.width = cw;
+  off.height = ch;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+  paint(octx, cw, ch);
+  if (backdropCache.size >= 10) {
+    const oldest = backdropCache.keys().next().value;
+    if (oldest) backdropCache.delete(oldest);
+  }
+  backdropCache.set(fullKey, off);
+  return off;
+}
 
 interface AlphaBounds {
   hasAlpha: boolean;
@@ -62,6 +98,7 @@ interface LogoSlot {
   padX?: number;
   padY?: number;
   pillRadius?: number;
+  variant?: 'default' | 'author-square';
 }
 
 const alphaCache = new WeakMap<HTMLImageElement, AlphaBounds>();
@@ -612,21 +649,30 @@ function drawCutoutPortrait(
     ctx.translate(-cx, -cy);
   }
 
-  // Crisp sticker cutout outline around transparent alpha silhouette
+  // Crisp sticker cutout outline around transparent alpha silhouette (cached per image & dimensions)
   if (stickerOutlineWidth > 0 && typeof document !== 'undefined') {
     try {
       const silScale = Math.min(1, 520 / Math.max(drawW, drawH, 1));
       const silW = Math.max(24, Math.round(drawW * silScale));
       const silH = Math.max(24, Math.round(drawH * silScale));
-      const off = document.createElement('canvas');
-      off.width = silW;
-      off.height = silH;
-      const octx = off.getContext('2d');
-      if (octx) {
-        octx.drawImage(img, sx, sy, sw, sh, 0, 0, silW, silH);
-        octx.globalCompositeOperation = 'source-in';
-        octx.fillStyle = stickerOutlineColor || '#ffffff';
-        octx.fillRect(0, 0, silW, silH);
+      const fillCol = stickerOutlineColor || '#ffffff';
+      const cacheKey = `${sx},${sy},${sw},${sh},${silW},${silH},${fillCol}`;
+      let off = silhouetteCache.get(img)?.key === cacheKey ? silhouetteCache.get(img)!.canvas : null;
+      if (!off) {
+        const created = document.createElement('canvas');
+        created.width = silW;
+        created.height = silH;
+        const octx = created.getContext('2d');
+        if (octx) {
+          octx.drawImage(img, sx, sy, sw, sh, 0, 0, silW, silH);
+          octx.globalCompositeOperation = 'source-in';
+          octx.fillStyle = fillCol;
+          octx.fillRect(0, 0, silW, silH);
+          silhouetteCache.set(img, { key: cacheKey, canvas: created });
+          off = created;
+        }
+      }
+      if (off) {
         const steps = 12;
         for (let i = 0; i < steps; i++) {
           const ang = (i / steps) * Math.PI * 2;
@@ -1204,6 +1250,33 @@ function drawChalkboardScienceBackdrop(
   accentColor: string,
   fontFamily: string,
 ): void {
+  if (w <= 0 || h <= 0) return;
+  const cached = getCachedBackdrop(
+    `chalk:${variantKey || ''}:${chalkTag}:${accentColor}:${fontFamily}`,
+    w,
+    h,
+    (offCtx, cw, ch) => {
+      paintChalkboardScienceBackdrop(offCtx, 0, 0, cw, ch, variantKey, chalkTag, accentColor, fontFamily);
+    },
+  );
+  if (cached) {
+    ctx.drawImage(cached, x, y, w, h);
+    return;
+  }
+  paintChalkboardScienceBackdrop(ctx, x, y, w, h, variantKey, chalkTag, accentColor, fontFamily);
+}
+
+function paintChalkboardScienceBackdrop(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  variantKey: string | undefined,
+  chalkTag: string,
+  accentColor: string,
+  fontFamily: string,
+): void {
   ctx.save();
   const bgGrad = ctx.createLinearGradient(x, y, x, y + h);
   bgGrad.addColorStop(0, '#07080b');
@@ -1393,6 +1466,26 @@ function drawCrimsonFabricTexture(
   c1: string,
   c2: string,
 ): void {
+  if (w <= 0 || h <= 0) return;
+  const cached = getCachedBackdrop(`fabric:${c1}:${c2}`, w, h, (offCtx, cw, ch) => {
+    paintCrimsonFabricTexture(offCtx, 0, 0, cw, ch, c1, c2);
+  });
+  if (cached) {
+    ctx.drawImage(cached, x, y, w, h);
+    return;
+  }
+  paintCrimsonFabricTexture(ctx, x, y, w, h, c1, c2);
+}
+
+function paintCrimsonFabricTexture(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  c1: string,
+  c2: string,
+): void {
   ctx.save();
   const grad = ctx.createLinearGradient(x, y, x, y + h);
   grad.addColorStop(0, c1);
@@ -1439,6 +1532,12 @@ function drawTikTokSocialFooter(
     runFooter?: (fn: () => void) => void;
   },
 ): void {
+  const leftClean = leftText.trim();
+  const rightClean = rightText.trim();
+  const showLeft = !options?.hideAuthor && leftClean.length > 0;
+  const showRight = !options?.hideFooter && rightClean.length > 0;
+  if (!showLeft && !showRight) return;
+
   const cy = y + h / 2;
   ctx.save();
   ctx.fillStyle = bgColor;
@@ -1453,61 +1552,37 @@ function drawTikTokSocialFooter(
   ctx.lineTo(W * 0.97, cy);
   ctx.stroke();
 
-  if (!options?.hideAuthor && !options?.hideFooter) {
+  if (showLeft && showRight) {
     ctx.fillStyle = 'rgba(255,255,255,0.35)';
-    ctx.fillRect(W * 0.475, cy - 16, 2, 32);
+    ctx.fillRect(W * 0.495, cy - 16, 2, 32);
   }
   ctx.restore();
 
   const drawLeftAuthor = () => {
     ctx.save();
-    const fbX = W * 0.125;
-    ctx.fillStyle = '#1877f2';
-    ctx.beginPath();
-    ctx.arc(fbX, cy, 19, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '800 25px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('f', fbX, cy + 2);
-
     ctx.fillStyle = textColor;
-    ctx.font = `700 24px ${fontFamily}`;
+    ctx.font = `700 25px ${fontFamily}`;
     ctx.textAlign = 'left';
-    ctx.fillText(leftText || 'নিশাত আহমেদ', fbX + 28, cy + 1, W * 0.29);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(leftClean, W * 0.105, cy + 1, showRight ? W * 0.36 : W * 0.78);
     ctx.restore();
   };
 
   const drawRightFooter = () => {
     ctx.save();
-    const ttX = W * 0.505;
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-    ctx.lineWidth = 2;
-    drawRoundedRect(ctx, ttX, cy - 17, 34, 34, 9);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#25f4ee';
-    ctx.font = '900 21px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('♪', ttX + 16, cy + 1);
-    ctx.fillStyle = '#fe2c55';
-    ctx.fillText('♪', ttX + 18, cy + 2);
-
     ctx.fillStyle = textColor;
-    ctx.font = `700 22px ${fontFamily}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(rightText || 'nsphotocards.vercel.app', ttX + 44, cy + 1, W * 0.36);
+    ctx.font = `700 23px ${fontFamily}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(rightClean, W * 0.895, cy + 1, showLeft ? W * 0.36 : W * 0.78);
     ctx.restore();
   };
 
-  if (!options?.hideAuthor) {
+  if (showLeft) {
     if (options?.runAuthor) options.runAuthor(drawLeftAuthor);
     else drawLeftAuthor();
   }
-  if (!options?.hideFooter) {
+  if (showRight) {
     if (options?.runFooter) options.runFooter(drawRightFooter);
     else drawRightFooter();
   }
@@ -1580,11 +1655,16 @@ function drawCustomLogo(
 ): RectBox {
   const scaleFactor = Math.max(0.25, Math.min(2, (settings.scale || 100) / 100));
   const shape = settings.shape ?? 'original';
+  const isAuthorSquare = slot.variant === 'author-square';
 
   let drawW: number;
   let drawH: number;
 
-  if (shape === 'circle') {
+  if (isAuthorSquare) {
+    const size = Math.min(slot.maxWidth, slot.maxHeight) * scaleFactor;
+    drawW = size;
+    drawH = size;
+  } else if (shape === 'circle') {
     const diameter = Math.min(slot.maxWidth, slot.maxHeight * 1.2) * scaleFactor;
     drawW = diameter;
     drawH = diameter;
@@ -1603,6 +1683,30 @@ function drawCustomLogo(
   const cy = anchorY + (settings.y / 100) * (canvasH * 0.45);
   const left = cx - drawW / 2;
   const top = cy - drawH / 2;
+
+  if (isAuthorSquare && shape === 'original') {
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = Math.max(2, Math.round(drawW * 0.055));
+    ctx.fillRect(left, top, drawW, drawH);
+    ctx.strokeRect(left, top, drawW, drawH);
+
+    const inset = Math.max(2, Math.round(drawW * 0.045));
+    const iw = Math.max(4, drawW - inset * 2);
+    const ih = Math.max(4, drawH - inset * 2);
+    ctx.beginPath();
+    ctx.rect(left + inset, top + inset, iw, ih);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const coverScale = Math.max(iw / img.naturalWidth, ih / img.naturalHeight);
+    const cw = img.naturalWidth * coverScale;
+    const ch = img.naturalHeight * coverScale;
+    ctx.drawImage(img, cx - cw / 2, cy - ch / 2, cw, ch);
+    ctx.restore();
+    return { x: left, y: top, width: drawW, height: drawH };
+  }
 
   const badgeStyle = settings.badgeStyle ?? 'none';
   const showBadge =
@@ -1676,7 +1780,14 @@ function drawCustomLogo(
       const r = getRadius(drawW, drawH);
       drawRoundedRect(ctx, left, top, drawW, drawH, r);
       ctx.clip();
-      ctx.drawImage(img, left, top, drawW, drawH);
+      if (isAuthorSquare) {
+        const coverScale = Math.max(drawW / img.naturalWidth, drawH / img.naturalHeight);
+        const cw = img.naturalWidth * coverScale;
+        const ch = img.naturalHeight * coverScale;
+        ctx.drawImage(img, cx - cw / 2, cy - ch / 2, cw, ch);
+      } else {
+        ctx.drawImage(img, left, top, drawW, drawH);
+      }
     }
     ctx.restore();
   }
@@ -1695,9 +1806,14 @@ function drawDefaultBrandBadge(
   slot: LogoSlot,
   settings: LogoSettings,
   accentColor: string,
+  photoImg?: HTMLImageElement | null,
+  photoDeleted?: boolean,
 ): RectBox {
   const scaleFactor = Math.max(0.25, Math.min(2, (settings.scale || 100) / 100));
-  const size = Math.min(slot.maxHeight, 72) * scaleFactor;
+  const isAuthorSquare = slot.variant === 'author-square';
+  const size = isAuthorSquare
+    ? Math.min(slot.maxWidth, slot.maxHeight) * scaleFactor
+    : Math.min(slot.maxHeight, 72) * scaleFactor;
 
   let anchorX = slot.x + slot.maxWidth / 2;
   if (slot.align === 'left') anchorX = slot.x + size / 2;
@@ -1707,6 +1823,39 @@ function drawDefaultBrandBadge(
   const anchorY = slot.y + slot.maxHeight / 2 + (settings.y / 100) * (canvasH * 0.45);
   const left = anchorX - size / 2;
   const top = anchorY - size / 2;
+
+  if (isAuthorSquare) {
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = Math.max(2, Math.round(size * 0.055));
+    ctx.fillRect(left, top, size, size);
+    ctx.strokeRect(left, top, size, size);
+
+    const inset = Math.max(2, Math.round(size * 0.045));
+    const iw = Math.max(4, size - inset * 2);
+    const ih = Math.max(4, size - inset * 2);
+    if (photoImg && photoImg.naturalWidth > 0 && !photoDeleted) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left + inset, top + inset, iw, ih);
+      ctx.clip();
+      ctx.filter = 'grayscale(100%) contrast(1.18)';
+      const sc = Math.max(iw / photoImg.naturalWidth, ih / photoImg.naturalHeight);
+      const dw = photoImg.naturalWidth * sc;
+      const dh = photoImg.naturalHeight * sc;
+      ctx.drawImage(photoImg, anchorX - dw / 2, anchorY - dh / 2, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#111827';
+      ctx.font = `900 ${Math.round(size * 0.44)}px Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('✒️', anchorX, anchorY + 1);
+    }
+    ctx.restore();
+    return { x: left, y: top, width: size, height: size };
+  }
 
   ctx.save();
   ctx.shadowColor = 'rgba(15, 23, 42, 0.2)';
@@ -6142,7 +6291,10 @@ function drawTemplateFrame(
       const vKey = template.variantKey;
       const topChalkH = vKey === 'abbu' ? Math.round(H * 0.068) : 0;
       const splitY = vKey === 'physics' ? Math.round(H * 0.405) : Math.round(H * 0.448);
-      const footerH = !hideFooter || !hideAuthor ? 86 : 0;
+      const authorTextTrim = qs.authorName.trim();
+      const rightFooterText = [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ');
+      const hasFooterBar = (!hideAuthor && authorTextTrim.length > 0) || (!hideFooter && rightFooterText.length > 0);
+      const footerH = hasFooterBar ? 86 : 0;
 
       // Top dark chalk sliver for abbu variant
       if (topChalkH > 0) {
@@ -6294,8 +6446,8 @@ function drawTemplateFrame(
           W,
           H - footerH,
           footerH,
-          qs.authorName || 'নিশাত আহমেদ',
-          [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ') || 'nsphotocards.vercel.app',
+          authorTextTrim,
+          rightFooterText,
           palette.footerBg || '#050608',
           palette.footerText || '#ffffff',
           font.family,
@@ -6341,88 +6493,99 @@ function drawTemplateFrame(
       drawTornPaperEdgePath(ctx, W, splitY, H, seed);
       ctx.clip();
 
-      if (bgGradient?.enabled) {
-        ctx.fillStyle = createBackgroundGradientFill(ctx, 0, splitY - 40, W, H - splitY + 40, bgGradient);
-      } else {
-        const paperGrad = ctx.createRadialGradient(
-          W * 0.5,
-          splitY + (H - splitY) * 0.45,
+      const paintKraftBody = (targetCtx: CanvasRenderingContext2D, cw: number, ch: number) => {
+        const paperGrad = targetCtx.createRadialGradient(
+          cw * 0.5,
+          splitY + (ch - splitY) * 0.45,
           60,
-          W * 0.5,
-          splitY + (H - splitY) * 0.45,
-          W * 0.72,
+          cw * 0.5,
+          splitY + (ch - splitY) * 0.45,
+          cw * 0.72,
         );
         paperGrad.addColorStop(0, palette.bgPrimary);
         paperGrad.addColorStop(1, palette.bgSecondary);
-        ctx.fillStyle = paperGrad;
-      }
-      ctx.fillRect(0, splitY - 50, W, H - splitY + 50);
+        targetCtx.fillStyle = paperGrad;
+        targetCtx.fillRect(0, splitY - 50, cw, ch - splitY + 50);
 
-      // Subtle burnt kraft border vignette for kraft variant
-      if (vKey !== 'beige' && !bgGradient?.enabled) {
-        const vig = ctx.createRadialGradient(W * 0.5, splitY + (H - splitY) * 0.48, W * 0.25, W * 0.5, splitY + (H - splitY) * 0.5, W * 0.68);
-        vig.addColorStop(0, 'rgba(120, 53, 15, 0)');
-        vig.addColorStop(0.75, 'rgba(120, 53, 15, 0.18)');
-        vig.addColorStop(1, 'rgba(69, 26, 3, 0.52)');
-        ctx.fillStyle = vig;
+        if (vKey !== 'beige') {
+          const vig = targetCtx.createRadialGradient(
+            cw * 0.5,
+            splitY + (ch - splitY) * 0.48,
+            cw * 0.25,
+            cw * 0.5,
+            splitY + (ch - splitY) * 0.5,
+            cw * 0.68,
+          );
+          vig.addColorStop(0, 'rgba(120, 53, 15, 0)');
+          vig.addColorStop(0.75, 'rgba(120, 53, 15, 0.18)');
+          vig.addColorStop(1, 'rgba(69, 26, 3, 0.52)');
+          targetCtx.fillStyle = vig;
+          targetCtx.fillRect(0, splitY - 50, cw, ch - splitY + 50);
+        }
+
+        targetCtx.fillStyle = 'rgba(69, 26, 3, 0.08)';
+        for (let i = 0; i < 160; i++) {
+          const gx = ((i * 197 + 43) % 1000) * (cw / 1000);
+          const gy = splitY + ((i * 263 + 17) % 1000) * ((ch - splitY) / 1000);
+          targetCtx.fillRect(gx, gy, (i % 3) + 1.5, (i % 2) + 1.5);
+        }
+      };
+
+      if (bgGradient?.enabled) {
+        ctx.fillStyle = createBackgroundGradientFill(ctx, 0, splitY - 40, W, H - splitY + 40, bgGradient);
         ctx.fillRect(0, splitY - 50, W, H - splitY + 50);
-      }
-
-      // Fine paper fiber grain specks
-      ctx.fillStyle = 'rgba(69, 26, 3, 0.08)';
-      for (let i = 0; i < 160; i++) {
-        const gx = ((i * 197 + 43) % 1000) * (W / 1000);
-        const gy = splitY + ((i * 263 + 17) % 1000) * ((H - splitY) / 1000);
-        ctx.fillRect(gx, gy, (i % 3) + 1.5, (i % 2) + 1.5);
+        ctx.fillStyle = 'rgba(69, 26, 3, 0.08)';
+        for (let i = 0; i < 160; i++) {
+          const gx = ((i * 197 + 43) % 1000) * (W / 1000);
+          const gy = splitY + ((i * 263 + 17) % 1000) * ((H - splitY) / 1000);
+          ctx.fillRect(gx, gy, (i % 3) + 1.5, (i % 2) + 1.5);
+        }
+      } else {
+        const cachedKraft = getCachedBackdrop(
+          `kraft:${vKey || ''}:${splitY}:${palette.bgPrimary}:${palette.bgSecondary}`,
+          W,
+          H,
+          paintKraftBody,
+        );
+        if (cachedKraft) {
+          ctx.drawImage(cachedKraft, 0, 0, W, H);
+        } else {
+          paintKraftBody(ctx, W, H);
+        }
       }
       ctx.restore();
 
-      // Bottom-left mini square framed photo + author signature
-      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+      // Bottom-left author signature (mini framed photo next to it is rendered by the custom logo layer)
+      const authorTxt = qs.authorName.trim();
+      const authorTitleTxt = qs.authorTitle.trim();
+      if (!hideAuthor && (authorTxt || authorTitleTxt)) {
         const avX = 32;
         const avY = H - 102;
         const avS = 72;
-        ctx.save();
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#111827';
-        ctx.lineWidth = 4;
-        ctx.fillRect(avX, avY, avS, avS);
-        ctx.strokeRect(avX, avY, avS, avS);
-        if (photoImg && photoImg.naturalWidth > 0 && !photoDeleted) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(avX + 3, avY + 3, avS - 6, avS - 6);
-          ctx.clip();
-          ctx.filter = 'grayscale(100%) contrast(1.18)';
-          const sc = Math.max((avS - 6) / photoImg.naturalWidth, (avS - 6) / photoImg.naturalHeight);
-          const dw = photoImg.naturalWidth * sc;
-          const dh = photoImg.naturalHeight * sc;
-          ctx.drawImage(photoImg, avX + avS / 2 - dw / 2, avY + avS / 2 - dh / 2, dw, dh);
-          ctx.restore();
-        }
-        ctx.restore();
 
         runAuthorGroup(() => {
           ctx.save();
           const sigX = avX + avS + 20;
           const sigY = avY + 26;
-          ctx.fillStyle = qs.authorNameColor || '#111827';
-          ctx.font = `900 32px ${font.family}`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          const authorTxt = qs.authorName || 'নিশাত আহমেদ';
-          ctx.fillText(authorTxt, sigX, sigY, 300);
 
-          const nameW = Math.min(260, ctx.measureText(authorTxt).width);
-          ctx.fillStyle = qs.authorNameColor || '#111827';
-          ctx.fillRect(sigX, sigY + 18, nameW + 58, 3);
-          ctx.font = '24px sans-serif';
-          ctx.fillText('✒️', sigX + nameW + 14, sigY - 2);
+          if (authorTxt) {
+            ctx.fillStyle = qs.authorNameColor || '#111827';
+            ctx.font = `900 32px ${font.family}`;
+            ctx.fillText(authorTxt, sigX, sigY, 300);
 
-          if (qs.authorTitle) {
+            const nameW = Math.min(260, ctx.measureText(authorTxt).width);
+            ctx.fillStyle = qs.authorNameColor || '#111827';
+            ctx.fillRect(sigX, sigY + 18, nameW + 58, 3);
+            ctx.font = '24px sans-serif';
+            ctx.fillText('✒️', sigX + nameW + 14, sigY - 2);
+          }
+
+          if (authorTitleTxt) {
             ctx.fillStyle = qs.authorTitleColor || '#44403c';
             ctx.font = `600 22px Georgia, serif`;
-            ctx.fillText(qs.authorTitle, sigX, sigY + 36, 360);
+            ctx.fillText(authorTitleTxt, sigX, authorTxt ? sigY + 36 : sigY + 12, 360);
           }
           ctx.restore();
         });
@@ -6440,7 +6603,7 @@ function drawTemplateFrame(
         });
       }
 
-      return done({ x: W - 180, y: 26, maxWidth: 145, maxHeight: 54, align: 'right', surfaceIsDark: true });
+      return done({ x: 32, y: H - 102, maxWidth: 72, maxHeight: 72, align: 'center', surfaceIsDark: false, variant: 'author-square' });
     }
 
     case 'tiktok-soft-fade-sidebar': {
@@ -6496,7 +6659,9 @@ function drawTemplateFrame(
       }
 
       // Bottom-right feather quill + author signature
-      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+      const sfAuthorTxt = qs.authorName.trim();
+      const sfTitleTxt = qs.authorTitle.trim();
+      if (!hideAuthor && (sfAuthorTxt || sfTitleTxt)) {
         ctx.save();
         const sigFade = ctx.createLinearGradient(0, H - 195, 0, H);
         sigFade.addColorStop(0, 'rgba(255,255,255,0)');
@@ -6530,13 +6695,15 @@ function drawTemplateFrame(
           ctx.save();
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillStyle = qs.authorNameColor || '#111827';
-          ctx.font = `800 30px ${font.family}`;
-          ctx.fillText(qs.authorName, sx, sy - 10, 390);
-          if (qs.authorTitle) {
+          if (sfAuthorTxt) {
+            ctx.fillStyle = qs.authorNameColor || '#111827';
+            ctx.font = `800 30px ${font.family}`;
+            ctx.fillText(sfAuthorTxt, sx, sfTitleTxt ? sy - 10 : sy + 2, 390);
+          }
+          if (sfTitleTxt) {
             ctx.fillStyle = qs.authorTitleColor || palette.accent;
             ctx.font = `700 26px ${font.family}`;
-            ctx.fillText(qs.authorTitle, sx, sy + 22, 390);
+            ctx.fillText(sfTitleTxt, sx, sfAuthorTxt ? sy + 22 : sy + 2, 390);
           }
           ctx.restore();
         });
@@ -6606,7 +6773,9 @@ function drawTemplateFrame(
       }
 
       // Right-middle vertical accent bar + author signature
-      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+      const archAuthorTxt = qs.authorName.trim();
+      const archTitleTxt = qs.authorTitle.trim();
+      if (!hideAuthor && (archAuthorTxt || archTitleTxt)) {
         runAuthorGroup(() => {
           const barX = W * 0.915;
           const barY = H * 0.535;
@@ -6617,13 +6786,15 @@ function drawTemplateFrame(
 
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
-          ctx.fillStyle = qs.authorNameColor || palette.accent;
-          ctx.font = `800 32px ${font.family}`;
-          ctx.fillText(qs.authorName, barX - 20, barY + 34, 420);
-          if (qs.authorTitle) {
+          if (archAuthorTxt) {
+            ctx.fillStyle = qs.authorNameColor || palette.accent;
+            ctx.font = `800 32px ${font.family}`;
+            ctx.fillText(archAuthorTxt, barX - 20, archTitleTxt ? barY + 34 : barY + 54, 420);
+          }
+          if (archTitleTxt) {
             ctx.fillStyle = qs.authorTitleColor || palette.borderColor;
             ctx.font = `700 28px ${font.family}`;
-            ctx.fillText(qs.authorTitle, barX - 20, barY + 74, 420);
+            ctx.fillText(archTitleTxt, barX - 20, archAuthorTxt ? barY + 74 : barY + 54, 420);
           }
           ctx.restore();
         });
@@ -6703,7 +6874,8 @@ function drawTemplateFrame(
     }
 
     case 'tiktok-circle-aura-collage': {
-      const footerH = hideFooter ? 0 : 48;
+      const hasAuraFooter = Boolean(trimmedCta || trimmedUrl);
+      const footerH = !hideFooter && hasAuraFooter ? 48 : 0;
       ctx.fillStyle = bgGradient?.enabled
         ? createBackgroundGradientFill(ctx, 0, 0, W, H - footerH, bgGradient)
         : palette.bgPrimary || '#ffffff';
@@ -6790,11 +6962,15 @@ function drawTemplateFrame(
           ctx.save();
           ctx.fillStyle = palette.footerText || '#111827';
           ctx.font = `900 25px ${font.family}`;
-          ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedCta || 'টিকটক রিলস', 26, H - footerH / 2 + 1, W * 0.44);
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl || 'nsphotocards.vercel.app', W - 26, H - footerH / 2 + 1, W * 0.48);
+          if (trimmedCta) {
+            ctx.textAlign = 'left';
+            ctx.fillText(trimmedCta, 26, H - footerH / 2 + 1, trimmedUrl ? W * 0.44 : W * 0.9);
+          }
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 26, H - footerH / 2 + 1, trimmedCta ? W * 0.48 : W * 0.9);
+          }
           ctx.restore();
         });
       }
@@ -6944,18 +7120,22 @@ function drawTemplateFrame(
         });
       }
 
-      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+      const glassAuthorTxt = qs.authorName.trim();
+      const glassTitleTxt = qs.authorTitle.trim();
+      if (!hideAuthor && (glassAuthorTxt || glassTitleTxt)) {
         runAuthorGroup(() => {
           ctx.save();
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillStyle = qs.authorNameColor || '#ffffff';
-          ctx.font = `800 30px ${font.family}`;
-          ctx.fillText(qs.authorName || 'নিশাত আহমেদ', W / 2, H - 220, cardW - 80);
-          if (qs.authorTitle) {
+          if (glassAuthorTxt) {
+            ctx.fillStyle = qs.authorNameColor || '#ffffff';
+            ctx.font = `800 30px ${font.family}`;
+            ctx.fillText(glassAuthorTxt, W / 2, glassTitleTxt ? H - 220 : H - 200, cardW - 80);
+          }
+          if (glassTitleTxt) {
             ctx.fillStyle = qs.authorTitleColor || palette.borderColor;
             ctx.font = `600 24px ${font.family}`;
-            ctx.fillText(qs.authorTitle, W / 2, H - 180, cardW - 80);
+            ctx.fillText(glassTitleTxt, W / 2, glassAuthorTxt ? H - 180 : H - 200, cardW - 80);
           }
           ctx.restore();
         });
@@ -6979,7 +7159,10 @@ function drawTemplateFrame(
     case 'tiktok-split-meme-duo': {
       const topBandH = 72;
       const splitY = Math.round(H * 0.45);
-      const footerH = !hideFooter || !hideAuthor ? 86 : 0;
+      const splitAuthorTxt = qs.authorName.trim();
+      const splitRightFooterTxt = [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ');
+      const hasSplitFooter = (!hideAuthor && splitAuthorTxt.length > 0) || (!hideFooter && splitRightFooterTxt.length > 0);
+      const footerH = hasSplitFooter ? 86 : 0;
 
       // Upper header bar
       ctx.fillStyle = bgGradient?.enabled
@@ -7027,8 +7210,8 @@ function drawTemplateFrame(
           W,
           H - footerH,
           footerH,
-          qs.authorName || 'নিশাত আহমেদ',
-          [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ') || 'nsphotocards.vercel.app',
+          splitAuthorTxt,
+          splitRightFooterTxt,
           palette.footerBg || '#111827',
           palette.footerText || '#ffffff',
           font.family,
@@ -7503,17 +7686,241 @@ function drawDecorShape(
   };
 }
 
+function drawSocialPlatformGlyph(
+  ctx: CanvasRenderingContext2D,
+  platform: SocialPlatform,
+  cx: number,
+  cy: number,
+  size: number,
+  glyphColor: string,
+  useDualTikTok: boolean,
+): void {
+  const s = size * 0.56;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = glyphColor;
+  ctx.strokeStyle = glyphColor;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (platform === 'facebook') {
+    ctx.font = `900 ${Math.round(size * 0.72)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('f', 0, size * 0.05);
+  } else if (platform === 'tiktok') {
+    ctx.font = `900 ${Math.round(size * 0.64)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (useDualTikTok) {
+      ctx.fillStyle = '#25f4ee';
+      ctx.fillText('♪', -size * 0.035, 0);
+      ctx.fillStyle = '#fe2c55';
+      ctx.fillText('♪', size * 0.035, size * 0.03);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('♪', 0, size * 0.015);
+    } else {
+      ctx.fillText('♪', 0, size * 0.02);
+    }
+  } else if (platform === 'youtube') {
+    const rw = s * 1.18;
+    const rh = s * 0.82;
+    drawRoundedRect(ctx, -rw / 2, -rh / 2, rw, rh, rh * 0.28);
+    ctx.fill();
+    ctx.fillStyle = useDualTikTok ? '#dc2626' : '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.14, -s * 0.2);
+    ctx.lineTo(s * 0.24, 0);
+    ctx.lineTo(-s * 0.14, s * 0.2);
+    ctx.closePath();
+    ctx.fill();
+  } else if (platform === 'instagram') {
+    ctx.lineWidth = Math.max(2, size * 0.08);
+    drawRoundedRect(ctx, -s * 0.5, -s * 0.5, s, s, s * 0.28);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(s * 0.28, -s * 0.28, Math.max(1.8, size * 0.045), 0, Math.PI * 2);
+    ctx.fill();
+  } else if (platform === 'whatsapp') {
+    ctx.lineWidth = Math.max(2, size * 0.08);
+    ctx.beginPath();
+    ctx.arc(0, -size * 0.02, s * 0.46, Math.PI * 0.72, Math.PI * 2.52);
+    ctx.lineTo(-s * 0.44, s * 0.44);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.24, Math.PI * 0.2, Math.PI * 1.25);
+    ctx.stroke();
+  } else {
+    // X (Twitter)
+    ctx.lineWidth = Math.max(2.2, size * 0.095);
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.36, -s * 0.38);
+    ctx.lineTo(s * 0.36, s * 0.38);
+    ctx.moveTo(s * 0.36, -s * 0.38);
+    ctx.lineTo(-s * 0.36, s * 0.38);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawSocialIconItem(
+  ctx: CanvasRenderingContext2D,
+  item: SocialIconItem,
+  W: number,
+  H: number,
+  fontFamily: string,
+  isSelected: boolean,
+): RectBox {
+  const size = (Math.max(4, Math.min(24, item.sizePercent)) / 100) * Math.min(W, H);
+  const cx = Math.max(0.03, Math.min(0.97, item.x)) * W;
+  const cy = Math.max(0.03, Math.min(0.97, item.y)) * H;
+  const labelText = item.label.trim();
+  const fontSize = Math.max(14, Math.round(size * 0.56));
+  const gap = labelText ? Math.max(10, Math.round(size * 0.26)) : 0;
+
+  ctx.save();
+  ctx.globalAlpha *= Math.max(0.05, Math.min(1, item.opacity / 100));
+  ctx.font = `700 ${fontSize}px ${fontFamily}`;
+  const labelW = labelText ? Math.min(W * 0.7, ctx.measureText(labelText).width) : 0;
+
+  const pillPadX = item.badgeStyle === 'mono' ? Math.max(12, Math.round(size * 0.28)) : 0;
+  const pillPadY = item.badgeStyle === 'mono' ? Math.max(8, Math.round(size * 0.18)) : 0;
+  const totalW = size + gap + labelW + pillPadX * 2;
+  const totalH = size + pillPadY * 2;
+  const boxX = cx - totalW / 2;
+  const boxY = cy - totalH / 2;
+  const iconCx = boxX + pillPadX + size / 2;
+  const iconCy = cy;
+
+  if (item.badgeStyle === 'mono') {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.22)';
+    ctx.shadowBlur = Math.max(8, Math.round(size * 0.2));
+    ctx.shadowOffsetY = 3;
+    ctx.fillStyle = item.bgColor || '#0f172a';
+    drawRoundedRect(ctx, boxX, boxY, totalW, totalH, Math.round(totalH / 2));
+    ctx.fill();
+    ctx.restore();
+
+    drawSocialPlatformGlyph(
+      ctx,
+      item.platform,
+      iconCx,
+      iconCy,
+      size * 0.92,
+      item.iconColor || '#ffffff',
+      false,
+    );
+  } else if (item.badgeStyle === 'outline') {
+    ctx.save();
+    ctx.strokeStyle = item.bgColor || '#1877f2';
+    ctx.lineWidth = Math.max(2.5, Math.round(size * 0.08));
+    if (item.platform === 'facebook' || item.platform === 'whatsapp') {
+      ctx.beginPath();
+      ctx.arc(iconCx, iconCy, size / 2 - ctx.lineWidth / 2, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      drawRoundedRect(
+        ctx,
+        iconCx - size / 2 + ctx.lineWidth / 2,
+        iconCy - size / 2 + ctx.lineWidth / 2,
+        size - ctx.lineWidth,
+        size - ctx.lineWidth,
+        Math.round(size * 0.26),
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    drawSocialPlatformGlyph(
+      ctx,
+      item.platform,
+      iconCx,
+      iconCy,
+      size * 0.88,
+      item.iconColor || item.bgColor || '#ffffff',
+      false,
+    );
+  } else {
+    // 'brand' style badge
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.24)';
+    ctx.shadowBlur = Math.max(6, Math.round(size * 0.16));
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = item.bgColor || '#1877f2';
+    if (item.platform === 'facebook' || item.platform === 'whatsapp') {
+      ctx.beginPath();
+      ctx.arc(iconCx, iconCy, size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      drawRoundedRect(ctx, iconCx - size / 2, iconCy - size / 2, size, size, Math.round(size * 0.26));
+      ctx.fill();
+    }
+    ctx.restore();
+
+    drawSocialPlatformGlyph(
+      ctx,
+      item.platform,
+      iconCx,
+      iconCy,
+      size,
+      '#ffffff',
+      item.platform === 'tiktok' || item.platform === 'youtube',
+    );
+  }
+
+  if (labelText) {
+    ctx.save();
+    ctx.fillStyle = item.iconColor || '#ffffff';
+    ctx.font = `700 ${fontSize}px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    if (item.badgeStyle !== 'mono') {
+      ctx.shadowColor = 'rgba(0,0,0,0.28)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 1;
+    }
+    ctx.fillText(labelText, boxX + pillPadX + size + gap, cy + 1, W * 0.7);
+    ctx.restore();
+  }
+
+  if (isSelected) {
+    ctx.save();
+    ctx.strokeStyle = '#4F46E5';
+    ctx.lineWidth = Math.max(3, Math.round(W * 0.003));
+    ctx.setLineDash([Math.round(W * 0.01), Math.round(W * 0.007)]);
+    drawRoundedRect(ctx, boxX - 8, boxY - 8, totalW + 16, totalH + 16, 12);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  return {
+    x: boxX,
+    y: boxY,
+    width: Math.max(36, totalW),
+    height: Math.max(36, totalH),
+  };
+}
+
 export function resolveLayerOrder(
   layerOrder: LayerId[] | undefined,
   customTexts: CustomTextItem[],
   extraImages: ExtraImageItem[],
   decorShapes: DecorShapeItem[] = [],
+  socialIcons: SocialIconItem[] = [],
 ): LayerId[] {
   const validIds = new Set<LayerId>([
     ...BASE_LAYER_ORDER,
     ...customTexts.map((t) => `text:${t.id}`),
     ...extraImages.map((img) => `image:${img.id}`),
     ...decorShapes.map((s) => `shape:${s.id}`),
+    ...socialIcons.map((s) => `social:${s.id}`),
   ]);
 
   const resolved = (layerOrder && layerOrder.length > 0 ? layerOrder : BASE_LAYER_ORDER).filter((id) =>
@@ -7585,6 +7992,8 @@ export interface RenderCardOptions {
   activeExtraImageId: string | null;
   decorShapes?: DecorShapeItem[];
   activeDecorShapeId?: string | null;
+  socialIcons?: SocialIconItem[];
+  activeSocialIconId?: string | null;
   layerOrder: LayerId[];
   layerVisibility: Record<string, boolean>;
   layerOpacity: Record<string, number>;
@@ -7736,6 +8145,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     activeExtraImageId,
     decorShapes = [],
     activeDecorShapeId = null,
+    socialIcons = [],
+    activeSocialIconId = null,
     layerOrder,
     layerVisibility,
     layerOpacity,
@@ -7744,6 +8155,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     outlineLayerId,
     selectedLayerId = null,
   } = opts;
+
+  currentRenderIsExport = isExport;
 
   const effectivePalette: TemplatePalette = backgroundColorOverride?.trim()
     ? {
@@ -7769,10 +8182,11 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
   const isVisible = (id: string) => layerVisibility[id] !== false;
   const getOpacity = (id: string) => Math.max(0, Math.min(100, layerOpacity[id] ?? 100)) / 100;
 
-  const order = resolveLayerOrder(layerOrder, customTexts, extraImages, decorShapes);
+  const order = resolveLayerOrder(layerOrder, customTexts, extraImages, decorShapes, socialIcons);
   const customTextMap = new Map(customTexts.map((t) => [t.id, t]));
   const extraImageMap = new Map(extraImages.map((img) => [img.id, img]));
   const decorShapeMap = new Map(decorShapes.map((s) => [s.id, s]));
+  const socialIconMap = new Map(socialIcons.map((s) => [s.id, s]));
 
   const hasCustomLogo = !!(logoSettings.dataUrl && logoImg && logoImg.naturalWidth > 0);
   const frameIndex = order.indexOf('frame');
@@ -7946,6 +8360,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
   const customTextHitBoxes: Array<{ id: string; box: RectBox }> = [];
   const extraImageHitBoxes: Array<{ id: string; box: RectBox }> = [];
   const decorShapeHitBoxes: Array<{ id: string; box: RectBox }> = [];
+  const socialIconHitBoxes: Array<{ id: string; box: RectBox }> = [];
   let photoDrawnInFrame = false;
 
   for (const layerId of order) {
@@ -8347,7 +8762,16 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
       if (hasCustomLogo && logoImg) {
         logoHitBox = drawCustomLogo(ctx, W, H, logoSlot, logoImg, logoSettings);
       } else if (!logoSettings.hideDefaultBrand) {
-        logoHitBox = drawDefaultBrandBadge(ctx, W, H, logoSlot, logoSettings, effectivePalette.accent);
+        logoHitBox = drawDefaultBrandBadge(
+          ctx,
+          W,
+          H,
+          logoSlot,
+          logoSettings,
+          effectivePalette.accent,
+          photoImg,
+          photoDeleted,
+        );
       }
       ctx.restore();
     } else if (layerId.startsWith('text:')) {
@@ -8486,6 +8910,16 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
         ctx.restore();
         decorShapeHitBoxes.push({ id: shape.id, box });
       }
+    } else if (layerId.startsWith('social:')) {
+      const id = layerId.slice(7);
+      const item = socialIconMap.get(id);
+      if (item) {
+        ctx.save();
+        ctx.globalAlpha = opacity;
+        const box = drawSocialIconItem(ctx, item, W, H, font.family, !isExport && activeSocialIconId === item.id);
+        ctx.restore();
+        socialIconHitBoxes.push({ id: item.id, box });
+      }
     }
   }
 
@@ -8618,6 +9052,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
       targetBox = extraImageHitBoxes.find((b) => b.id === outlineLayerId.slice(6))?.box ?? null;
     } else if (outlineLayerId.startsWith('shape:')) {
       targetBox = decorShapeHitBoxes.find((b) => b.id === outlineLayerId.slice(6))?.box ?? null;
+    } else if (outlineLayerId.startsWith('social:')) {
+      targetBox = socialIconHitBoxes.find((b) => b.id === outlineLayerId.slice(7))?.box ?? null;
     }
 
     if (targetBox) {
@@ -8640,6 +9076,8 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     }
   }
 
+  currentRenderIsExport = false;
+
   return {
     canvasWidth: W,
     canvasHeight: H,
@@ -8653,6 +9091,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     customTextHitBoxes,
     extraImageHitBoxes,
     decorShapeHitBoxes,
+    socialIconHitBoxes,
   };
 }
 
@@ -8738,6 +9177,8 @@ export function renderTemplateThumbnail(
     activeExtraImageId: null,
     decorShapes: snapshot.decorShapes ?? [],
     activeDecorShapeId: null,
+    socialIcons: snapshot.socialIcons ?? [],
+    activeSocialIconId: null,
     layerOrder: snapshot.layerOrder,
     layerVisibility: snapshot.layerVisibility,
     layerOpacity: snapshot.layerOpacity,

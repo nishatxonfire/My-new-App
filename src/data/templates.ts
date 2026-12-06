@@ -10,6 +10,7 @@ import type {
   QuoteMarkStyle,
   QuoteSettings,
   SavedProject,
+  SocialPlatform,
   TemplateStyleType,
   WatermarkSettings,
 } from '../types';
@@ -193,6 +194,21 @@ export const DECOR_SHAPE_PRESETS: Array<{ type: DecorShapeType; label: string }>
   { type: 'ring', label: 'রিং' },
   { type: 'diamond', label: 'ডায়মন্ড' },
   { type: 'line', label: 'ডিভাইডার লাইন' },
+];
+
+export const SOCIAL_ICON_PRESETS: Array<{
+  platform: SocialPlatform;
+  label: string;
+  defaultHandle: string;
+  brandBg: string;
+  brandFg: string;
+}> = [
+  { platform: 'facebook', label: 'ফেইসবুক', defaultHandle: 'নিশাত আহমেদ', brandBg: '#1877f2', brandFg: '#ffffff' },
+  { platform: 'tiktok', label: 'টিকটক', defaultHandle: '@nishatstudio', brandBg: '#0f172a', brandFg: '#25f4ee' },
+  { platform: 'youtube', label: 'ইউটিউব', defaultHandle: 'Nishat Studio', brandBg: '#dc2626', brandFg: '#ffffff' },
+  { platform: 'instagram', label: 'ইনস্টাগ্রাম', defaultHandle: '@nishatstudio', brandBg: '#e1306c', brandFg: '#ffffff' },
+  { platform: 'whatsapp', label: 'হোয়াটসঅ্যাপ', defaultHandle: 'Nishat Studio', brandBg: '#16a34a', brandFg: '#ffffff' },
+  { platform: 'x', label: 'এক্স (X)', defaultHandle: '@nishatstudio', brandBg: '#0f172a', brandFg: '#ffffff' },
 ];
 
 export const DEFAULT_QUOTE_SETTINGS: QuoteSettings = {
@@ -2386,7 +2402,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#cbd5e1',
@@ -2440,7 +2456,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#cbd5e1',
@@ -2601,7 +2617,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#cbd5e1',
@@ -2803,7 +2819,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#cbd5e1',
@@ -2917,7 +2933,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkColor: '#ff0050',
       showQuoteMarks: true,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       photoStyle: 'rim-glow',
       photoRimColor: '#25f4ee',
       cardSurfaceColor: 'rgba(15, 23, 42, 0.58)',
@@ -3034,7 +3050,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#fde68a',
@@ -3141,7 +3157,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkStyle: 'none',
       showQuoteMarks: false,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       cardSurfaceColor: '#ffffff',
       authorNameColor: '#ffffff',
       authorTitleColor: '#cbd5e1',
@@ -3197,7 +3213,7 @@ const RAW_TEMPLATES: CardTemplate[] = [
       quoteMarkColor: '#14b8a6',
       showQuoteMarks: true,
       showDecorShapes: true,
-      showSocialIcons: true,
+      showSocialIcons: false,
       photoStyle: 'rim-glow',
       photoRimColor: '#5eead4',
       cardSurfaceColor: 'rgba(6, 78, 59, 0.56)',
@@ -3618,6 +3634,7 @@ export function deepCloneSnapshot(snapshot: CardSnapshot): CardSnapshot {
     customTexts: (snapshot.customTexts || []).map((t) => ({ ...t })),
     extraImages: (snapshot.extraImages || []).map((img) => ({ ...img })),
     decorShapes: (snapshot.decorShapes || []).map((s) => ({ ...s })),
+    socialIcons: (snapshot.socialIcons || []).map((s) => ({ ...s })),
     layerOrder: [...(snapshot.layerOrder || BASE_LAYER_ORDER)],
     layerVisibility: { ...(snapshot.layerVisibility || {}) },
     layerOpacity: { ...(snapshot.layerOpacity || {}) },
@@ -3744,6 +3761,7 @@ export function createSnapshotFromTemplate(
     customTexts: (template.defaultCustomTexts || []).map((t) => ({ ...t })),
     extraImages: [],
     decorShapes: [],
+    socialIcons: [],
     layerOrder: [...BASE_LAYER_ORDER],
     layerVisibility: {},
     layerOpacity: {},

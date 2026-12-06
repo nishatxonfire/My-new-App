@@ -6,7 +6,7 @@ import {
   useState,
   type ChangeEvent,
   type DragEvent,
-  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   ClipboardPaste,
@@ -35,6 +35,7 @@ import {
   DEFAULT_BACKGROUND_GRADIENT,
   DEFAULT_PHOTO_SRC,
   DEFAULT_WATERMARK_SETTINGS,
+  SOCIAL_ICON_PRESETS,
   buildQuoteSettings,
   createDefaultProjects,
   createSnapshotFromTemplate,
@@ -65,6 +66,8 @@ import type {
   RenderResult,
   SavedProject,
   SnapState,
+  SocialIconItem,
+  SocialPlatform,
   ToastItem,
   ToastVariant,
   ViewMode,
@@ -107,7 +110,7 @@ const SHAPE_LABELS: Record<DecorShapeType, string> = {
 const TAB_TITLES: Record<EditorTab, string> = {
   text: 'টেক্সট ও বক্তার তথ্য',
   layers: 'লেয়ার ম্যানেজার',
-  style: 'ফন্ট, স্টাইল, শেপ ও রং',
+  style: 'ফন্ট, স্টাইল, সোশাল ও রং',
   photo: 'পোর্ট্রেট ছবি, ক্রপ ও রোটেশন',
   logo: 'লোগো ও ব্র্যান্ড',
   template: 'টেমপ্লেট বদলান',
@@ -143,6 +146,21 @@ function sanitizePhotoSrc(src: string | undefined): string {
     return DEFAULT_PHOTO_SRC;
   }
   return src;
+}
+
+function isHexColorDark(hex: string): boolean {
+  const clean = (hex || '').replace('#', '');
+  if (clean.length !== 3 && clean.length !== 6) return false;
+  const full =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean;
+  const n = parseInt(full, 16);
+  if (Number.isNaN(n)) return false;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (r * 299 + g * 587 + b * 114) / 1000 < 145;
 }
 
 function normalizeSnapshot(
@@ -216,6 +234,7 @@ function normalizeSnapshot(
         ? raw.templatePhotoTransforms
         : {},
     decorShapes: Array.isArray(raw.decorShapes) ? raw.decorShapes : [],
+    socialIcons: Array.isArray(raw.socialIcons) ? raw.socialIcons : [],
     customTexts: Array.isArray(raw.customTexts) ? raw.customTexts : [],
     extraImages: Array.isArray(raw.extraImages) ? raw.extraImages : [],
   });
@@ -412,6 +431,7 @@ export default function App() {
   const [activeCustomTextId, setActiveCustomTextId] = useState<string | null>(null);
   const [activeExtraImageId, setActiveExtraImageId] = useState<string | null>(null);
   const [activeDecorShapeId, setActiveDecorShapeId] = useState<string | null>(null);
+  const [activeSocialIconId, setActiveSocialIconId] = useState<string | null>(null);
 
   const [exportFormat, setExportFormat] = useState<ExportFormat>('png');
   const [exportResolution, setExportResolution] = useState<ExportResolution>('hd');
@@ -480,6 +500,14 @@ export default function App() {
   const wheelHistoryTimerRef = useRef<number | null>(null);
   const loadedExtraImageUrlsRef = useRef<Record<string, string>>({});
   const hasMountedAutoSaveRef = useRef(false);
+  const isDraggingRef = useRef(false);
+  const [dragCommitTick, setDragCommitTick] = useState(0);
+  const pointerRafRef = useRef<number | null>(null);
+  const pendingPointerMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+  const pendingPinchMoveRef = useRef(false);
+  const stagePanRafRef = useRef<number | null>(null);
+  const pendingStagePanRef = useRef<{ panX: number; panY: number } | null>(null);
 
   const dragElementRef = useRef<{
     mode:
@@ -495,7 +523,8 @@ export default function App() {
       | 'logo'
       | 'custom-text'
       | 'extra-image'
-      | 'decor-shape';
+      | 'decor-shape'
+      | 'social-icon';
     moved: boolean;
     startClientX: number;
     startClientY: number;
@@ -537,6 +566,7 @@ export default function App() {
 
   const stagePanRef = useRef({
     active: false,
+    pointerId: -1,
     startX: 0,
     startY: 0,
     initPanX: 0,
@@ -1002,6 +1032,7 @@ export default function App() {
       hasMountedAutoSaveRef.current = true;
       return;
     }
+    if (isDraggingRef.current) return;
     setSaveStatus((prev) => (prev === 'saving' ? prev : 'saving'));
     const timer = window.setTimeout(() => {
       setProjects((prev) => {
@@ -1029,7 +1060,7 @@ export default function App() {
       setSaveStatus((prev) => (prev === 'saved' ? prev : 'saved'));
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [snapshot, activeProjectId]);
+  }, [snapshot, activeProjectId, dragCommitTick]);
 
   const allFonts = useMemo(() => [...BUILTIN_FONTS, ...customFonts], [customFonts]);
   const activeFont = useMemo(
@@ -1043,8 +1074,15 @@ export default function App() {
         snapshot.customTexts,
         snapshot.extraImages,
         snapshot.decorShapes,
+        snapshot.socialIcons ?? [],
       ),
-    [snapshot.layerOrder, snapshot.customTexts, snapshot.extraImages, snapshot.decorShapes],
+    [
+      snapshot.layerOrder,
+      snapshot.customTexts,
+      snapshot.extraImages,
+      snapshot.decorShapes,
+      snapshot.socialIcons,
+    ],
   );
 
   const commitHistory = useCallback(() => {
@@ -1103,6 +1141,7 @@ export default function App() {
       setActiveCustomTextId(null);
       setActiveExtraImageId(null);
       setActiveDecorShapeId(null);
+      setActiveSocialIconId(null);
       setStageZoomMode('fit');
       setStageZoomPercent(100);
       setStagePanX(0);
@@ -1148,6 +1187,7 @@ export default function App() {
       setActiveCustomTextId(null);
       setActiveExtraImageId(null);
       setActiveDecorShapeId(null);
+      setActiveSocialIconId(null);
       setStageZoomMode('fit');
       setStageZoomPercent(100);
       setStagePanX(0);
@@ -1256,6 +1296,11 @@ export default function App() {
             photoRimColor: prev.quoteSettings.photoRimColor,
           },
           subheading: { ...prev.subheading, offsetX: 0, offsetY: 0, color: tpl.defaultTextColor },
+          logoSettings: {
+            ...prev.logoSettings,
+            x: 0,
+            y: 0,
+          },
           // Keep user's selected photo file, but isolate position/zoom/crop per template:
           photoSrc: prev.photoSrc || DEFAULT_PHOTO_SRC,
           photoOriginalSrc: prev.photoOriginalSrc,
@@ -1437,6 +1482,8 @@ export default function App() {
       activeExtraImageId,
       decorShapes: snapshot.decorShapes,
       activeDecorShapeId,
+      socialIcons: snapshot.socialIcons ?? [],
+      activeSocialIconId,
       layerOrder: resolvedLayerOrder,
       layerVisibility: snapshot.layerVisibility,
       layerOpacity: snapshot.layerOpacity,
@@ -1459,6 +1506,7 @@ export default function App() {
     activeCustomTextId,
     activeExtraImageId,
     activeDecorShapeId,
+    activeSocialIconId,
     snapState,
     outlineLayerId,
     selectedLayerId,
@@ -1556,6 +1604,8 @@ export default function App() {
         activeExtraImageId: null,
         decorShapes: snapshot.decorShapes,
         activeDecorShapeId: null,
+        socialIcons: snapshot.socialIcons ?? [],
+        activeSocialIconId: null,
         layerOrder: resolvedLayerOrder,
         layerVisibility: snapshot.layerVisibility,
         layerOpacity: snapshot.layerOpacity,
@@ -1730,7 +1780,13 @@ export default function App() {
         ...prev,
         extraImages: [...prev.extraImages, item],
         layerOrder: [
-          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          ...resolveLayerOrder(
+            prev.layerOrder,
+            prev.customTexts,
+            prev.extraImages,
+            prev.decorShapes,
+            prev.socialIcons ?? [],
+          ),
           `image:${id}`,
         ],
       }));
@@ -1901,6 +1957,21 @@ export default function App() {
               ),
             };
           }
+          if (selectedLayerId.startsWith('social:')) {
+            const id = selectedLayerId.slice(7);
+            return {
+              ...prev,
+              socialIcons: (prev.socialIcons ?? []).map((item) =>
+                item.id === id
+                  ? {
+                      ...item,
+                      x: Math.max(0.03, Math.min(0.97, item.x + dx)),
+                      y: Math.max(0.03, Math.min(0.97, item.y + dy)),
+                    }
+                  : item,
+              ),
+            };
+          }
           return prev;
         });
       }
@@ -1972,7 +2043,13 @@ export default function App() {
         ...prev,
         customTexts: [...prev.customTexts, newText],
         layerOrder: [
-          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          ...resolveLayerOrder(
+            prev.layerOrder,
+            prev.customTexts,
+            prev.extraImages,
+            prev.decorShapes,
+            prev.socialIcons ?? [],
+          ),
           `text:${id}`,
         ],
       }));
@@ -1980,6 +2057,7 @@ export default function App() {
       setActiveTab('text');
       setSelectedLayerId(`text:${id}`);
       setActiveCustomTextId(id);
+      setActiveSocialIconId(null);
       flashOutline(`text:${id}`);
       return;
     }
@@ -2013,11 +2091,7 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
-        const photoCenterX = (box.x + box.width / 2) / W;
-        const photoCenterY = (box.y + box.height / 2) / H;
-        const centerClientX = rect.left + photoCenterX * rect.width;
-        const centerClientY = rect.top + photoCenterY * rect.height;
-        const initDist = Math.max(20, Math.hypot(clientX - centerClientX, clientY - centerClientY));
+        isDraggingRef.current = true;
         dragElementRef.current = {
           ...dragElementRef.current,
           mode: 'photo-scale',
@@ -2025,9 +2099,15 @@ export default function App() {
           startClientX: clientX,
           startClientY: clientY,
           initZoom: snapshot.photoZoom,
-          initDist,
-          centerClientX,
-          centerClientY,
+          initDist: Math.max(
+            20,
+            Math.hypot(
+              clientX - (rect.left + ((box.x + box.width / 2) / W) * rect.width),
+              clientY - (rect.top + ((box.y + box.height / 2) / H) * rect.height),
+            ),
+          ),
+          centerClientX: rect.left + ((box.x + box.width / 2) / W) * rect.width,
+          centerClientY: rect.top + ((box.y + box.height / 2) / H) * rect.height,
         };
         return;
       }
@@ -2037,7 +2117,34 @@ export default function App() {
     for (const layerId of [...resolvedLayerOrder].reverse()) {
       if (snapshot.layerVisibility[layerId] === false || snapshot.layerLocks[layerId]) continue;
 
-      if (layerId.startsWith('shape:')) {
+      if (layerId.startsWith('social:')) {
+        const id = layerId.slice(7);
+        const hit = renderRes.socialIconHitBoxes?.find((b) => b.id === id);
+        const item = (snapshot.socialIcons ?? []).find((s) => s.id === id);
+        if (hit && item && hitTestBox(cx, cy, hit.box, 16)) {
+          if (!gestureHistoryCommittedRef.current) {
+            commitHistory();
+            gestureHistoryCommittedRef.current = true;
+          }
+          isDraggingRef.current = true;
+          setSelectedLayerId(layerId);
+          setActiveSocialIconId(id);
+          setActiveDecorShapeId(null);
+          setActiveCustomTextId(null);
+          setActiveExtraImageId(null);
+          dragElementRef.current = {
+            ...dragElementRef.current,
+            mode: 'social-icon',
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            targetId: id,
+            initNormX: item.x,
+            initNormY: item.y,
+          };
+          return;
+        }
+      } else if (layerId.startsWith('shape:')) {
         const id = layerId.slice(6);
         const hit = renderRes.decorShapeHitBoxes.find((b) => b.id === id);
         const sh = snapshot.decorShapes.find((s) => s.id === id);
@@ -2046,8 +2153,10 @@ export default function App() {
             commitHistory();
             gestureHistoryCommittedRef.current = true;
           }
+          isDraggingRef.current = true;
           setSelectedLayerId(layerId);
           setActiveDecorShapeId(id);
+          setActiveSocialIconId(null);
           setActiveCustomTextId(null);
           setActiveExtraImageId(null);
           dragElementRef.current = {
@@ -2071,8 +2180,10 @@ export default function App() {
             commitHistory();
             gestureHistoryCommittedRef.current = true;
           }
+          isDraggingRef.current = true;
           setSelectedLayerId(layerId);
           setActiveExtraImageId(id);
+          setActiveSocialIconId(null);
           setActiveCustomTextId(null);
           setActiveDecorShapeId(null);
           dragElementRef.current = {
@@ -2096,8 +2207,10 @@ export default function App() {
             commitHistory();
             gestureHistoryCommittedRef.current = true;
           }
+          isDraggingRef.current = true;
           setSelectedLayerId(layerId);
           setActiveCustomTextId(id);
+          setActiveSocialIconId(null);
           setActiveExtraImageId(null);
           setActiveDecorShapeId(null);
           dragElementRef.current = {
@@ -2117,7 +2230,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('logo');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2136,7 +2251,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('subheading');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2155,7 +2272,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('author');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2174,7 +2293,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('date-badge');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2193,7 +2314,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('footer');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2212,7 +2335,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('headline');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2231,7 +2356,9 @@ export default function App() {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
         }
+        isDraggingRef.current = true;
         setSelectedLayerId('photo');
+        setActiveSocialIconId(null);
         setActiveCustomTextId(null);
         setActiveExtraImageId(null);
         setActiveDecorShapeId(null);
@@ -2247,6 +2374,14 @@ export default function App() {
         return;
       }
     }
+  };
+
+  const updateDragSnapState = (snappedX: boolean, snappedY: boolean) => {
+    setSnapState((prev) =>
+      prev.isDragging && prev.snappedX === snappedX && prev.snappedY === snappedY
+        ? prev
+        : { isDragging: true, snappedX, snappedY },
+    );
   };
 
   const handleCanvasMove = (clientX: number, clientY: number) => {
@@ -2277,7 +2412,7 @@ export default function App() {
       const snappedY = Math.abs(nextY) < 0.012;
       if (snappedX) nextX = 0;
       if (snappedY) nextY = 0;
-      setSnapState({ isDragging: true, snappedX, snappedY });
+      updateDragSnapState(snappedX, snappedY);
       setSnapshot((prev) => ({ ...prev, textOffsetX: nextX, textOffsetY: nextY }));
     } else if (state.mode === 'subheading') {
       let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
@@ -2286,7 +2421,7 @@ export default function App() {
       const snappedY = Math.abs(nextY) < 0.012;
       if (snappedX) nextX = 0;
       if (snappedY) nextY = 0;
-      setSnapState({ isDragging: true, snappedX, snappedY });
+      updateDragSnapState(snappedX, snappedY);
       setSnapshot((prev) => ({
         ...prev,
         subheading: { ...prev.subheading, offsetX: nextX, offsetY: nextY },
@@ -2298,7 +2433,7 @@ export default function App() {
       const snappedY = Math.abs(nextY) < 0.012;
       if (snappedX) nextX = 0;
       if (snappedY) nextY = 0;
-      setSnapState({ isDragging: true, snappedX, snappedY });
+      updateDragSnapState(snappedX, snappedY);
       setSnapshot((prev) => ({ ...prev, authorOffsetX: nextX, authorOffsetY: nextY }));
     } else if (state.mode === 'date-badge') {
       let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
@@ -2307,7 +2442,7 @@ export default function App() {
       const snappedY = Math.abs(nextY) < 0.012;
       if (snappedX) nextX = 0;
       if (snappedY) nextY = 0;
-      setSnapState({ isDragging: true, snappedX, snappedY });
+      updateDragSnapState(snappedX, snappedY);
       setSnapshot((prev) => ({ ...prev, dateOffsetX: nextX, dateOffsetY: nextY }));
     } else if (state.mode === 'footer') {
       let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
@@ -2316,7 +2451,7 @@ export default function App() {
       const snappedY = Math.abs(nextY) < 0.012;
       if (snappedX) nextX = 0;
       if (snappedY) nextY = 0;
-      setSnapState({ isDragging: true, snappedX, snappedY });
+      updateDragSnapState(snappedX, snappedY);
       setSnapshot((prev) => ({ ...prev, footerOffsetX: nextX, footerOffsetY: nextY }));
     } else if (state.mode === 'photo' && activePhotoImg) {
       const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
@@ -2350,17 +2485,74 @@ export default function App() {
         ...prev,
         decorShapes: prev.decorShapes.map((s) => (s.id === id ? { ...s, x: nx, y: ny } : s)),
       }));
+    } else if (state.mode === 'social-icon' && state.targetId) {
+      const id = state.targetId;
+      const nx = Math.max(0.03, Math.min(0.97, state.initNormX + dx));
+      const ny = Math.max(0.03, Math.min(0.97, state.initNormY + dy));
+      setSnapshot((prev) => ({
+        ...prev,
+        socialIcons: (prev.socialIcons ?? []).map((s) => (s.id === id ? { ...s, x: nx, y: ny } : s)),
+      }));
     }
   };
 
   const handleCanvasEnd = () => {
-    const state = dragElementRef.current;
-    if (state.mode === 'photo' && !state.moved && !activePhotoImg) {
-      photoInputRef.current?.click();
+    if (pointerRafRef.current !== null) {
+      window.cancelAnimationFrame(pointerRafRef.current);
+      pointerRafRef.current = null;
     }
+    if (pendingPointerMoveRef.current) {
+      const pending = pendingPointerMoveRef.current;
+      pendingPointerMoveRef.current = null;
+      handleCanvasMove(pending.clientX, pending.clientY);
+    }
+
+    const state = dragElementRef.current;
+    const wasMoved = state.moved;
+    const mode = state.mode;
+
+    if (!wasMoved) {
+      if (mode === 'photo' && !activePhotoImg) {
+        photoInputRef.current?.click();
+      } else if (mode === 'logo') {
+        setActiveTab('logo');
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+          setMobileActiveTab('logo');
+        }
+        if (!snapshot.logoSettings.dataUrl) {
+          logoInputRef.current?.click();
+        }
+      } else if (
+        mode === 'headline' ||
+        mode === 'subheading' ||
+        mode === 'author' ||
+        mode === 'footer' ||
+        mode === 'date-badge' ||
+        mode === 'custom-text'
+      ) {
+        setActiveTab('text');
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+          setMobileActiveTab('text');
+        }
+      } else if (mode === 'social-icon' || mode === 'decor-shape') {
+        setActiveTab('style');
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+          setMobileActiveTab('style');
+        }
+      }
+    }
+
     dragElementRef.current.mode = 'none';
     gestureHistoryCommittedRef.current = false;
-    setSnapState({ isDragging: false, snappedX: false, snappedY: false });
+    isDraggingRef.current = false;
+    if (wasMoved) {
+      setDragCommitTick((t) => t + 1);
+    }
+    setSnapState((prev) =>
+      prev.isDragging || prev.snappedX || prev.snappedY
+        ? { isDragging: false, snappedX: false, snappedY: false }
+        : prev,
+    );
   };
 
   const handleCanvasMoveRef = useRef(handleCanvasMove);
@@ -2369,44 +2561,72 @@ export default function App() {
   handleCanvasEndRef.current = handleCanvasEnd;
 
   useEffect(() => {
+    const applyPinch = () => {
+      pinchRafRef.current = null;
+      if (!pendingPinchMoveRef.current) return;
+      pendingPinchMoveRef.current = false;
+      const state = dragElementRef.current;
+      if (state.mode !== 'photo-pinch' || activePointersRef.current.size < 2) return;
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+      const midX = (p1.clientX + p2.clientX) / 2;
+      const midY = (p1.clientY + p2.clientY) / 2;
+      const ratio = dist / Math.max(12, state.initDist);
+      const nextZoom = Math.max(0.35, Math.min(3.0, Number((state.initZoom * ratio).toFixed(2))));
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const dx = (midX - state.initMidX) / Math.max(1, rect.width);
+        const dy = (midY - state.initMidY) / Math.max(1, rect.height);
+        const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
+        const panY = Math.round(Math.max(-220, Math.min(220, state.initPanY + dy * 200)));
+        setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom, photoPanX: panX, photoPanY: panY }));
+      } else {
+        setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom }));
+      }
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       if (activePointersRef.current.has(e.pointerId)) {
         activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
       }
       const state = dragElementRef.current;
       if (state.mode === 'photo-pinch' && activePointersRef.current.size >= 2) {
-        const pts = Array.from(activePointersRef.current.values());
-        const p1 = pts[0];
-        const p2 = pts[1];
-        const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
-        const midX = (p1.clientX + p2.clientX) / 2;
-        const midY = (p1.clientY + p2.clientY) / 2;
-        const ratio = dist / Math.max(12, state.initDist);
-        const nextZoom = Math.max(0.35, Math.min(3.0, Number((state.initZoom * ratio).toFixed(2))));
-
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const rect = canvas.getBoundingClientRect();
-          const dx = (midX - state.initMidX) / Math.max(1, rect.width);
-          const dy = (midY - state.initMidY) / Math.max(1, rect.height);
-          const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
-          const panY = Math.round(Math.max(-220, Math.min(220, state.initPanY + dy * 200)));
-          setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom, photoPanX: panX, photoPanY: panY }));
-        } else {
-          setSnapshot((prev) => ({ ...prev, photoZoom: nextZoom }));
+        pendingPinchMoveRef.current = true;
+        if (pinchRafRef.current === null) {
+          pinchRafRef.current = window.requestAnimationFrame(applyPinch);
         }
         return;
       }
       if (state.mode === 'none') return;
-      handleCanvasMoveRef.current(e.clientX, e.clientY);
+      pendingPointerMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+      if (pointerRafRef.current === null) {
+        pointerRafRef.current = window.requestAnimationFrame(() => {
+          pointerRafRef.current = null;
+          const next = pendingPointerMoveRef.current;
+          if (!next) return;
+          pendingPointerMoveRef.current = null;
+          handleCanvasMoveRef.current(next.clientX, next.clientY);
+        });
+      }
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
       activePointersRef.current.delete(e.pointerId);
       if (dragElementRef.current.mode === 'photo-pinch') {
         if (activePointersRef.current.size < 2) {
+          if (pinchRafRef.current !== null) {
+            window.cancelAnimationFrame(pinchRafRef.current);
+            pinchRafRef.current = null;
+          }
+          pendingPinchMoveRef.current = false;
           dragElementRef.current.mode = 'none';
           gestureHistoryCommittedRef.current = false;
+          isDraggingRef.current = false;
+          setDragCommitTick((t) => t + 1);
         }
         return;
       }
@@ -2417,16 +2637,23 @@ export default function App() {
 
     const onWindowBlur = () => {
       activePointersRef.current.clear();
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
+      pendingPinchMoveRef.current = false;
       if (dragElementRef.current.mode !== 'none') {
         handleCanvasEndRef.current();
       }
     };
 
-    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUpOrCancel);
     window.addEventListener('pointercancel', onPointerUpOrCancel);
     window.addEventListener('blur', onWindowBlur);
     return () => {
+      if (pointerRafRef.current !== null) window.cancelAnimationFrame(pointerRafRef.current);
+      if (pinchRafRef.current !== null) window.cancelAnimationFrame(pinchRafRef.current);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUpOrCancel);
       window.removeEventListener('pointercancel', onPointerUpOrCancel);
@@ -2486,13 +2713,15 @@ export default function App() {
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [currentView]);
 
-  const handleStageMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
+  const handleStagePointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     const isStageArea = e.target === e.currentTarget || target?.dataset.stageArea === 'true';
-    if ((spacePressed || panToolActive || isStageArea) && e.button === 0) {
+    if (spacePressed || panToolActive || isStageArea) {
       e.preventDefault();
       stagePanRef.current = {
         active: true,
+        pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
         initPanX: stagePanX,
@@ -2503,24 +2732,56 @@ export default function App() {
   };
 
   useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!stagePanRef.current.active) return;
-      const dx = e.clientX - stagePanRef.current.startX;
-      const dy = e.clientY - stagePanRef.current.startY;
-      setStagePanX(Math.max(-900, Math.min(900, Math.round(stagePanRef.current.initPanX + dx))));
-      setStagePanY(Math.max(-900, Math.min(900, Math.round(stagePanRef.current.initPanY + dy))));
+    const applyStagePan = () => {
+      stagePanRafRef.current = null;
+      const next = pendingStagePanRef.current;
+      if (!next) return;
+      pendingStagePanRef.current = null;
+      setStagePanX(next.panX);
+      setStagePanY(next.panY);
     };
-    const onMouseUp = () => {
-      if (stagePanRef.current.active) {
-        stagePanRef.current.active = false;
-        setIsStageDragging(false);
+
+    const onStagePointerMove = (e: PointerEvent) => {
+      const pan = stagePanRef.current;
+      if (!pan.active || (pan.pointerId !== -1 && e.pointerId !== pan.pointerId)) return;
+      const dx = e.clientX - pan.startX;
+      const dy = e.clientY - pan.startY;
+      pendingStagePanRef.current = {
+        panX: Math.max(-900, Math.min(900, Math.round(pan.initPanX + dx))),
+        panY: Math.max(-900, Math.min(900, Math.round(pan.initPanY + dy))),
+      };
+      if (stagePanRafRef.current === null) {
+        stagePanRafRef.current = window.requestAnimationFrame(applyStagePan);
       }
     };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+
+    const onStagePointerEnd = (e: PointerEvent) => {
+      const pan = stagePanRef.current;
+      if (!pan.active) return;
+      if (pan.pointerId !== -1 && e.pointerId !== pan.pointerId) return;
+      if (stagePanRafRef.current !== null) {
+        window.cancelAnimationFrame(stagePanRafRef.current);
+        stagePanRafRef.current = null;
+      }
+      if (pendingStagePanRef.current) {
+        const finalPan = pendingStagePanRef.current;
+        pendingStagePanRef.current = null;
+        setStagePanX(finalPan.panX);
+        setStagePanY(finalPan.panY);
+      }
+      pan.active = false;
+      pan.pointerId = -1;
+      setIsStageDragging(false);
+    };
+
+    window.addEventListener('pointermove', onStagePointerMove, { passive: true });
+    window.addEventListener('pointerup', onStagePointerEnd);
+    window.addEventListener('pointercancel', onStagePointerEnd);
     return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      if (stagePanRafRef.current !== null) window.cancelAnimationFrame(stagePanRafRef.current);
+      window.removeEventListener('pointermove', onStagePointerMove);
+      window.removeEventListener('pointerup', onStagePointerEnd);
+      window.removeEventListener('pointercancel', onStagePointerEnd);
     };
   }, []);
 
@@ -2634,7 +2895,13 @@ export default function App() {
     commitHistory();
     setSnapshot((prev) => {
       const order = [
-        ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+        ...resolveLayerOrder(
+          prev.layerOrder,
+          prev.customTexts,
+          prev.extraImages,
+          prev.decorShapes,
+          prev.socialIcons ?? [],
+        ),
       ];
       const index = order.indexOf(id);
       if (index < 0) return prev;
@@ -2665,6 +2932,7 @@ export default function App() {
     setActiveCustomTextId(null);
     setActiveExtraImageId(null);
     setActiveDecorShapeId(null);
+    setActiveSocialIconId(null);
     setSelectedLayerId('headline');
     showToast('সম্পূর্ণ ডিজাইন রিসেট করা হয়েছে ✓');
   };
@@ -3152,7 +3420,13 @@ export default function App() {
         ...prev,
         customTexts: [...prev.customTexts, newText],
         layerOrder: [
-          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          ...resolveLayerOrder(
+            prev.layerOrder,
+            prev.customTexts,
+            prev.extraImages,
+            prev.decorShapes,
+            prev.socialIcons ?? [],
+          ),
           `text:${id}`,
         ],
       }));
@@ -3236,7 +3510,13 @@ export default function App() {
         ...prev,
         decorShapes: [...prev.decorShapes, shape],
         layerOrder: [
-          ...resolveLayerOrder(prev.layerOrder, prev.customTexts, prev.extraImages, prev.decorShapes),
+          ...resolveLayerOrder(
+            prev.layerOrder,
+            prev.customTexts,
+            prev.extraImages,
+            prev.decorShapes,
+            prev.socialIcons ?? [],
+          ),
           `shape:${id}`,
         ],
       }));
@@ -3258,6 +3538,75 @@ export default function App() {
       if (activeDecorShapeId === id) setActiveDecorShapeId(null);
       if (selectedLayerId === `shape:${id}`) setSelectedLayerId('headline');
     },
+    socialIcons: snapshot.socialIcons ?? [],
+    activeSocialIconId,
+    onSelectSocialIcon: (id) => {
+      setActiveSocialIconId(id);
+      if (id) {
+        setSelectedLayerId(`social:${id}`);
+        flashOutline(`social:${id}`);
+      }
+    },
+    onAddSocialIcon: (platform: SocialPlatform) => {
+      const preset = SOCIAL_ICON_PRESETS.find((p) => p.platform === platform) ?? SOCIAL_ICON_PRESETS[0];
+      const existingCount = (snapshot.socialIcons ?? []).length;
+      const offsetStep = ((existingCount % 5) - 2) * 0.08;
+      const id = `soc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const surfaceBg =
+        snapshot.backgroundColorOverride ||
+        snapshot.palette.footerBg ||
+        snapshot.palette.bgSecondary;
+      const darkSurface = isHexColorDark(surfaceBg);
+      const item: SocialIconItem = {
+        id,
+        platform,
+        label: '',
+        x: Math.max(0.12, Math.min(0.88, 0.5 + offsetStep)),
+        y: 0.88,
+        sizePercent: 9,
+        badgeStyle: 'brand',
+        iconColor: darkSurface ? '#ffffff' : '#0f172a',
+        bgColor: preset.brandBg,
+        opacity: 100,
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        socialIcons: [...(prev.socialIcons ?? []), item],
+        layerOrder: [
+          ...resolveLayerOrder(
+            prev.layerOrder,
+            prev.customTexts,
+            prev.extraImages,
+            prev.decorShapes,
+            prev.socialIcons ?? [],
+          ),
+          `social:${id}`,
+        ],
+      }));
+      setSelectedLayerId(`social:${id}`);
+      setActiveSocialIconId(id);
+      flashOutline(`social:${id}`);
+      showToast(`“${preset.label}” আইকন যোগ হয়েছে ✓`);
+    },
+    onUpdateSocialIcon: (id, patch) =>
+      setSnapshot((prev) => ({
+        ...prev,
+        socialIcons: (prev.socialIcons ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      })),
+    onDeleteSocialIcon: (id) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        socialIcons: (prev.socialIcons ?? []).filter((s) => s.id !== id),
+      }));
+      if (activeSocialIconId === id) setActiveSocialIconId(null);
+      if (selectedLayerId === `social:${id}`) setSelectedLayerId('headline');
+    },
+    onOpenSocialIconsTab: () => {
+      setActiveTab('style');
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setMobileActiveTab('style');
+      }
+    },
     resolvedLayerOrder,
     selectedLayerId,
     onSelectLayer: (id) => {
@@ -3266,6 +3615,7 @@ export default function App() {
       setActiveCustomTextId(id.startsWith('text:') ? id.slice(5) : null);
       setActiveExtraImageId(id.startsWith('image:') ? id.slice(6) : null);
       setActiveDecorShapeId(id.startsWith('shape:') ? id.slice(6) : null);
+      setActiveSocialIconId(id.startsWith('social:') ? id.slice(7) : null);
     },
     layerVisibility: snapshot.layerVisibility,
     onToggleLayerVisibility: (id) => {
@@ -3450,7 +3800,7 @@ export default function App() {
               ),
             );
           }}
-          onMouseDown={handleStageMouseDown}
+          onPointerDown={handleStagePointerDown}
           onDoubleClick={(e) => {
             const target = e.target as HTMLElement | null;
             if (e.target === e.currentTarget || target?.dataset.stageArea === 'true') {
@@ -3458,6 +3808,8 @@ export default function App() {
             }
           }}
           className={`canvas-stage-dots relative order-1 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-2 outline-none md:order-2 md:p-5 ${
+            spacePressed || panToolActive || isStageDragging ? 'touch-none' : ''
+          } ${
             isStageDragging ? 'cursor-grabbing select-none' : spacePressed || panToolActive ? 'cursor-grab select-none' : ''
           }`}
         >
@@ -3472,7 +3824,7 @@ export default function App() {
 
           {/* Desktop Stage Floating Toolbar */}
           <div
-            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
             className="relative z-20 mb-3 hidden flex-wrap items-center justify-center gap-1 rounded-xl border border-[#E5E7EB] bg-white/95 px-2 py-1 text-xs shadow-sm backdrop-blur-xs md:flex dark:border-[#1F2937] dark:bg-[#111827]/95"
           >
             <button
@@ -3608,6 +3960,7 @@ export default function App() {
                     ? `min(100%, ${maxStageWidth}px, calc((100dvh - 195px) * ${aspectRatio}))`
                     : `${Math.round((maxStageWidth * stageZoomPercent) / 100)}px`,
                 transform: `translate3d(${stagePanX}px, ${stagePanY}px, 0)`,
+                willChange: 'transform',
               }}
             >
               <canvas
@@ -3643,10 +3996,12 @@ export default function App() {
                       commitHistory();
                       gestureHistoryCommittedRef.current = true;
                     }
+                    isDraggingRef.current = true;
                     setSelectedLayerId('photo');
                     setActiveCustomTextId(null);
                     setActiveExtraImageId(null);
                     setActiveDecorShapeId(null);
+                    setActiveSocialIconId(null);
                     dragElementRef.current = {
                       ...dragElementRef.current,
                       mode: 'photo-pinch',

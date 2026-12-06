@@ -29,6 +29,7 @@ import {
   RotateCw,
   Search,
   Shapes,
+  Share2,
   Sliders,
   Sparkles,
   Stamp,
@@ -52,6 +53,7 @@ import {
   LOGO_SHAPE_OPTIONS,
   PHOTO_STYLE_OPTIONS,
   QUOTE_MARK_STYLES,
+  SOCIAL_ICON_PRESETS,
   getCategoryLabel,
   getExportDimensions,
   isQuoteTemplate,
@@ -74,6 +76,9 @@ import type {
   LogoSettings,
   PhotoCrop,
   QuoteSettings,
+  SocialBadgeStyle,
+  SocialIconItem,
+  SocialPlatform,
   SubheadingSettings,
   TemplatePalette,
   TextHighlight,
@@ -299,6 +304,13 @@ export interface InspectorPanelProps {
   onAddDecorShape: (type: DecorShapeType) => void;
   onUpdateDecorShape: (id: string, patch: Partial<DecorShapeItem>) => void;
   onDeleteDecorShape: (id: string) => void;
+  socialIcons: SocialIconItem[];
+  activeSocialIconId: string | null;
+  onSelectSocialIcon: (id: string | null) => void;
+  onAddSocialIcon: (platform: SocialPlatform) => void;
+  onUpdateSocialIcon: (id: string, patch: Partial<SocialIconItem>) => void;
+  onDeleteSocialIcon: (id: string) => void;
+  onOpenSocialIconsTab?: () => void;
   resolvedLayerOrder: LayerId[];
   selectedLayerId: LayerId;
   onSelectLayer: (id: LayerId) => void;
@@ -449,6 +461,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onAddDecorShape,
     onUpdateDecorShape,
     onDeleteDecorShape,
+    socialIcons,
+    activeSocialIconId,
+    onSelectSocialIcon,
+    onAddSocialIcon,
+    onUpdateSocialIcon,
+    onDeleteSocialIcon,
+    onOpenSocialIconsTab,
     resolvedLayerOrder,
     selectedLayerId,
     onSelectLayer,
@@ -625,6 +644,15 @@ export function InspectorPanel(props: InspectorPanelProps) {
         title: sh?.name || 'শেপ / অলংকরণ',
         subtitle: `প্রস্থ ${toBengaliNumber(Math.round(sh?.widthPercent ?? 20))}%`,
         icon: Shapes,
+      };
+    }
+    if (id.startsWith('social:')) {
+      const iconItem = socialIcons.find((item) => item.id === id.slice(7));
+      const preset = SOCIAL_ICON_PRESETS.find((p) => p.platform === iconItem?.platform);
+      return {
+        title: `সোশাল আইকন: ${preset?.label || 'আইকন'}`,
+        subtitle: iconItem?.label.trim() || `সাইজ ${toBengaliNumber(Math.round(iconItem?.sizePercent ?? 9))}%`,
+        icon: Share2,
       };
     }
     return { title: id, subtitle: '', icon: Layers };
@@ -969,10 +997,28 @@ export function InspectorPanel(props: InspectorPanelProps) {
             )}
           </div>
 
-          <div className={sectionClass}>
-            <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
-              <Calendar className="h-4 w-4 text-[#4F46E5]" />
-              <span>ক্যাটাগরি, তারিখ ও ফুটার বার্তা</span>
+          <div
+            className={`${sectionClass} ${
+              selectedLayerId === 'footer' || selectedLayerId === 'date-badge'
+                ? 'border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
+                : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
+                <Calendar className="h-4 w-4 text-[#4F46E5]" />
+                <span>ক্যাটাগরি, তারিখ ও ফুটার বার্তা</span>
+              </div>
+              {onOpenSocialIconsTab && (
+                <button
+                  type="button"
+                  onClick={onOpenSocialIconsTab}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#EEF2FF] px-2 py-1 text-[11px] font-semibold text-[#4F46E5] hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                >
+                  <Share2 className="h-3 w-3" />
+                  <span>সোশাল আইকন</span>
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1027,7 +1073,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   value={websiteUrl}
                   onFocus={onCommitHistory}
                   onChange={(e) => onChangeWebsiteUrl(e.target.value)}
-                  placeholder="nishatstudio.com"
+                  placeholder="nsphotocards.vercel.app"
                   className={inputClass}
                 />
               </div>
@@ -1035,7 +1081,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
           </div>
 
           {isQuote && (
-            <div className={sectionClass}>
+            <div
+              className={`${sectionClass} ${
+                selectedLayerId === 'author'
+                  ? 'border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
+                  : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
                   <User className="h-4 w-4 text-[#4F46E5]" />
@@ -1427,7 +1479,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
               const locked = !!layerLocks[id];
               const opacity = layerOpacity[id] ?? 100;
               const removable =
-                id.startsWith('text:') || id.startsWith('image:') || id.startsWith('shape:');
+                id.startsWith('text:') ||
+                id.startsWith('image:') ||
+                id.startsWith('shape:') ||
+                id.startsWith('social:');
 
               return (
                 <div
@@ -1526,6 +1581,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                             if (id.startsWith('text:')) onDeleteCustomText(id.slice(5));
                             if (id.startsWith('image:')) onDeleteExtraImage(id.slice(6));
                             if (id.startsWith('shape:')) onDeleteDecorShape(id.slice(6));
+                            if (id.startsWith('social:')) onDeleteSocialIcon(id.slice(7));
                           }}
                           title="মুছুন"
                           className="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
@@ -1849,6 +1905,168 @@ export function InspectorPanel(props: InspectorPanelProps) {
           <div className={sectionClass}>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
+                <Share2 className="h-4 w-4 text-[#4F46E5]" />
+                <span>সোশাল আইকন</span>
+              </div>
+              <span className="text-[11px] font-semibold tabular-nums text-[#64748B] dark:text-slate-400">
+                {toBengaliNumber(socialIcons.length)}টি
+              </span>
+            </div>
+
+            <p className="text-[11.5px] leading-relaxed text-[#64748B] dark:text-slate-400">
+              ফেইসবুক, টিকটক বা অন্যান্য আইকন আলাদাভাবে যোগ করুন এবং কার্ডের যেকোনো স্থানে টেনে বসান।
+            </p>
+
+            <div className="flex flex-wrap gap-1.5">
+              {SOCIAL_ICON_PRESETS.map((preset) => (
+                <button
+                  key={preset.platform}
+                  type="button"
+                  onClick={() => {
+                    onCommitHistory();
+                    onAddSocialIcon(preset.platform);
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:border-[#4F46E5] hover:text-[#4F46E5] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200"
+                >
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: preset.brandBg }}
+                  />
+                  <span>{preset.label}</span>
+                  <Plus className="h-3 w-3 text-[#4F46E5]" />
+                </button>
+              ))}
+            </div>
+
+            {socialIcons.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {socialIcons.map((item) => {
+                  const preset = SOCIAL_ICON_PRESETS.find((p) => p.platform === item.platform);
+                  const selected = activeSocialIconId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => onSelectSocialIcon(item.id)}
+                      className={`space-y-2 rounded-lg border p-2.5 transition-colors ${
+                        selected
+                          ? 'border-[#4F46E5] bg-white dark:bg-[#111827]'
+                          : 'border-[#E5E7EB] bg-white/70 dark:border-[#1F2937] dark:bg-[#111827]/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: preset?.brandBg || '#4F46E5' }}
+                          />
+                          <span className="text-[12px] font-bold text-[#0F172A] dark:text-slate-100">
+                            {preset?.label || 'সোশাল আইকন'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCommitHistory();
+                            onDeleteSocialIcon(item.id);
+                          }}
+                          aria-label="সোশাল আইকন মুছুন"
+                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                          হ্যান্ডেল / নাম (ঐচ্ছিক)
+                        </label>
+                        <input
+                          type="text"
+                          value={item.label}
+                          onFocus={onCommitHistory}
+                          onChange={(e) => onUpdateSocialIcon(item.id, { label: e.target.value })}
+                          placeholder="শুধু আইকন রাখতে খালি রাখুন"
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <span className="mb-1 block text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                          আইকন স্টাইল
+                        </span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'brand', label: 'ব্র্যান্ড' },
+                              { id: 'mono', label: 'পিল ব্যাজ' },
+                              { id: 'outline', label: 'আউটলাইন' },
+                            ] as Array<{ id: SocialBadgeStyle; label: string }>
+                          ).map((st) => (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => {
+                                onCommitHistory();
+                                onUpdateSocialIcon(item.id, { badgeStyle: st.id });
+                              }}
+                              className={`cursor-pointer rounded-lg border py-1.5 text-[11px] font-semibold transition-colors ${
+                                item.badgeStyle === st.id
+                                  ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                                  : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-200'
+                              }`}
+                            >
+                              {st.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <SliderControl
+                          label="সাইজ"
+                          value={Math.round(item.sizePercent)}
+                          min={4}
+                          max={24}
+                          suffix="%"
+                          onCommit={onCommitHistory}
+                          onChange={(v) => onUpdateSocialIcon(item.id, { sizePercent: v })}
+                        />
+                        <SliderControl
+                          label="অপাসিটি"
+                          value={Math.round(item.opacity)}
+                          min={10}
+                          max={100}
+                          suffix="%"
+                          onCommit={onCommitHistory}
+                          onChange={(v) => onUpdateSocialIcon(item.id, { opacity: v })}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <ColorSwatch
+                          label="আইকন ও লেখা"
+                          value={item.iconColor}
+                          onCommit={onCommitHistory}
+                          onChange={(iconColor) => onUpdateSocialIcon(item.id, { iconColor })}
+                        />
+                        <ColorSwatch
+                          label="ব্যাকগ্রাউন্ড"
+                          value={item.bgColor}
+                          onCommit={onCommitHistory}
+                          onChange={(bgColor) => onUpdateSocialIcon(item.id, { bgColor })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className={sectionClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#0F172A] dark:text-slate-100">
                 <Shapes className="h-4 w-4 text-[#4F46E5]" />
                 <span>শেপ ও ডেকোরেশন যোগ করুন</span>
               </div>
@@ -2045,7 +2263,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   />
                 )}
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
+                <div
+                  className={`grid gap-2 pt-1 ${
+                    activeTemplate.styleType.startsWith('tiktok-') ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -2061,20 +2283,22 @@ export function InspectorPanel(props: InspectorPanelProps) {
                     <Shapes className="h-3.5 w-3.5" />
                     <span>শেপ ও নকশা {quoteSettings.showDecorShapes ? 'চালু' : 'বন্ধ'}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCommitHistory();
-                      onUpdateQuoteSetting('showSocialIcons', !quoteSettings.showSocialIcons);
-                    }}
-                    className={`${chipClass} flex items-center justify-center gap-1.5 ${
-                      quoteSettings.showSocialIcons
-                        ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/40 dark:text-indigo-300'
-                        : 'border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
-                    }`}
-                  >
-                    <span>সোশ্যাল আইকন {quoteSettings.showSocialIcons ? 'চালু' : 'বন্ধ'}</span>
-                  </button>
+                  {!activeTemplate.styleType.startsWith('tiktok-') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCommitHistory();
+                        onUpdateQuoteSetting('showSocialIcons', !quoteSettings.showSocialIcons);
+                      }}
+                      className={`${chipClass} flex items-center justify-center gap-1.5 ${
+                        quoteSettings.showSocialIcons
+                          ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/40 dark:text-indigo-300'
+                          : 'border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                      }`}
+                    >
+                      <span>সোশ্যাল আইকন {quoteSettings.showSocialIcons ? 'চালু' : 'বন্ধ'}</span>
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -2677,6 +2901,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 </button>
               )}
             </div>
+
+            {activeTemplate.styleType === 'tiktok-torn-paper-sad' && (
+              <p className="rounded-lg bg-indigo-50 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                নিচের বাম কোণের ছোট ছবির বক্সটিতে আপনার কাস্টম লোগো/ছবি দেখাবে।
+              </p>
+            )}
 
             <button
               type="button"

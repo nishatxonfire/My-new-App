@@ -13,6 +13,8 @@ export type ExportResolution = '720p' | 'hd' | '2k' | '4k';
 
 export type DecorShapeType = 'circle' | 'rect' | 'pill' | 'star' | 'ring' | 'diamond' | 'line';
 export type WatermarkPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'center' | 'tiled';
+export type SocialPlatform = 'facebook' | 'tiktok' | 'instagram' | 'youtube' | 'x' | 'whatsapp';
+export type SocialBadgeStyle = 'brand' | 'mono' | 'outline';
 
 export type LayerId = string;
 
@@ -154,6 +156,19 @@ export interface DecorShapeItem {
   strokeWidth: number;
   opacity: number;
   rotation: number;
+}
+
+export interface SocialIconItem {
+  id: string;
+  platform: SocialPlatform;
+  label: string;
+  x: number;
+  y: number;
+  sizePercent: number;
+  badgeStyle: SocialBadgeStyle;
+  iconColor: string;
+  bgColor: string;
+  opacity: number;
 }
 
 export interface PhotoCrop {
@@ -343,6 +358,7 @@ export interface CardSnapshot {
   customTexts: CustomTextItem[];
   extraImages: ExtraImageItem[];
   decorShapes: DecorShapeItem[];
+  socialIcons?: SocialIconItem[];
   layerOrder: LayerId[];
   layerVisibility: Record<string, boolean>;
   layerOpacity: Record<string, number>;
@@ -398,4 +414,5 @@ export interface RenderResult {
   customTextHitBoxes: Array<{ id: string; box: RectBox }>;
   extraImageHitBoxes: Array<{ id: string; box: RectBox }>;
   decorShapeHitBoxes: Array<{ id: string; box: RectBox }>;
+  socialIconHitBoxes?: Array<{ id: string; box: RectBox }>;
 }
