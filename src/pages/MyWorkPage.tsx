@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpDown,
   Clock,
   Copy,
@@ -24,6 +25,7 @@ type WorkTab = 'all' | 'recent' | 'favorites' | 'history';
 interface MyWorkPageProps {
   currentView: ViewMode;
   onNavigate: (view: ViewMode) => void;
+  onBack?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   savedCount: number;
@@ -46,6 +48,7 @@ interface MyWorkPageProps {
 export function MyWorkPage({
   currentView,
   onNavigate,
+  onBack,
   isDark,
   onToggleTheme,
   savedCount,
@@ -124,6 +127,14 @@ export function MyWorkPage({
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 sm:px-6">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
+            <button
+              type="button"
+              onClick={() => (onBack ? onBack() : onNavigate('home'))}
+              className="mb-2.5 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#0F172A] shadow-2xs transition-colors hover:bg-slate-50 dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-100 dark:hover:bg-gray-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>ফিরে যান</span>
+            </button>
             <h1 className="text-2xl font-extrabold tracking-tight text-[#0F172A] sm:text-3xl dark:text-white">
               আমার প্রজেক্ট ও হিস্ট্রি
             </h1>

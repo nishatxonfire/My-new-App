@@ -30,6 +30,9 @@ export interface TextHighlight {
   start: number;
   end: number;
   text: string;
+  bgColor?: string;
+  textColor?: string;
+  style?: 'text' | 'brush' | 'ribbon';
 }
 
 export interface RectBox {
@@ -168,6 +171,16 @@ export interface PhotoTransform {
   photoCrop: PhotoCrop | null;
 }
 
+export type GradientType = 'linear' | 'radial';
+
+export interface BackgroundGradient {
+  enabled: boolean;
+  type: GradientType;
+  angle: number;
+  colors: string[];
+  presetId?: string;
+}
+
 export type TemplateStyleType =
   | 'quote-arc-halftone'
   | 'quote-dramatic-gradient'
@@ -219,7 +232,24 @@ export type TemplateStyleType =
   | 'news-tv-lower-third-anchor'
   | 'news-special-correspondent'
   | 'news-urgent-alert-crimson'
-  | 'news-national-desk-report';
+  | 'news-national-desk-report'
+  | 'tiktok-chalkboard-quote'
+  | 'tiktok-torn-paper-sad'
+  | 'tiktok-soft-fade-sidebar'
+  | 'tiktok-cream-arch-quote'
+  | 'tiktok-crimson-fabric-bold'
+  | 'tiktok-circle-aura-collage'
+  | 'tiktok-neon-dark-lyric'
+  | 'tiktok-gradient-glass-reel'
+  | 'tiktok-split-meme-duo'
+  | 'tiktok-poetry-minimal-glow';
+
+export interface TemplateHighlightSpec {
+  text: string;
+  bgColor?: string;
+  textColor?: string;
+  style?: 'text' | 'brush' | 'ribbon';
+}
 
 export interface CardTemplate {
   id: string;
@@ -227,6 +257,7 @@ export interface CardTemplate {
   description: string;
   category: string;
   styleType: TemplateStyleType;
+  variantKey?: string;
   canvasWidth: number;
   canvasHeight: number;
   defaultPhotoSrc: string;
@@ -242,11 +273,13 @@ export interface CardTemplate {
   palette: TemplatePalette;
   defaultHeadline: string;
   defaultHighlightText: string;
+  defaultHighlights?: TemplateHighlightSpec[];
   defaultFontId: string;
   defaultQuoteSettings?: Partial<QuoteSettings>;
   defaultLogoSettings?: Partial<LogoSettings>;
   defaultCustomTexts?: CustomTextItem[];
   defaultBackgroundImageSrc?: string;
+  defaultBackgroundGradient?: BackgroundGradient;
   isPopular?: boolean;
   isNew?: boolean;
   popularityScore?: number;
@@ -266,6 +299,12 @@ export interface CardSnapshot {
   lineGapPercent: number;
   textOffsetX: number;
   textOffsetY: number;
+  authorOffsetX?: number;
+  authorOffsetY?: number;
+  dateOffsetX?: number;
+  dateOffsetY?: number;
+  footerOffsetX?: number;
+  footerOffsetY?: number;
   textShadow: boolean;
   textColor: string;
   highlightColor: string;
@@ -290,6 +329,7 @@ export interface CardSnapshot {
   photoCornerRadius?: number;
   backgroundImageSrc?: string;
   backgroundColorOverride?: string;
+  backgroundGradient?: BackgroundGradient;
   templatePhotoTransforms?: Record<string, PhotoTransform>;
   websiteUrl: string;
   dateText: string;
@@ -352,6 +392,9 @@ export interface RenderResult {
   photoHitBox: RectBox;
   logoHitBox: RectBox | null;
   subheadingHitBox: RectBox | null;
+  authorHitBoxes?: RectBox[];
+  dateHitBoxes?: RectBox[];
+  footerHitBoxes?: RectBox[];
   customTextHitBoxes: Array<{ id: string; box: RectBox }>;
   extraImageHitBoxes: Array<{ id: string; box: RectBox }>;
   decorShapeHitBoxes: Array<{ id: string; box: RectBox }>;

@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Download,
@@ -18,6 +19,7 @@ import type { ViewMode } from '../types';
 interface LearnPageProps {
   currentView: ViewMode;
   onNavigate: (view: ViewMode) => void;
+  onBack?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   savedCount: number;
@@ -61,6 +63,7 @@ const GUIDE_CARDS = [
 export function LearnPage({
   currentView,
   onNavigate,
+  onBack,
   isDark,
   onToggleTheme,
   savedCount,
@@ -80,9 +83,19 @@ export function LearnPage({
       />
 
       <main className="mx-auto w-full max-w-[1040px] flex-1 px-4 py-10 sm:px-6">
-        <div className="flex items-center gap-2.5 text-sm font-bold text-[#4F46E5] dark:text-indigo-400">
-          <BookOpen className="h-4 w-4" />
-          <span>সহায়তা ও ব্যবহার নির্দেশিকা</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => (onBack ? onBack() : onNavigate('home'))}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#0F172A] shadow-2xs transition-colors hover:bg-slate-50 dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-100 dark:hover:bg-gray-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>ফিরে যান</span>
+          </button>
+          <div className="flex items-center gap-2 text-sm font-bold text-[#4F46E5] dark:text-indigo-400">
+            <BookOpen className="h-4 w-4" />
+            <span>সহায়তা ও ব্যবহার নির্দেশিকা</span>
+          </div>
         </div>
 
         <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-[#0F172A] sm:text-3xl dark:text-white">

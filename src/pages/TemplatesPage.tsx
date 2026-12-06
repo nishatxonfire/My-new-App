@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  ArrowLeft,
   ArrowRight,
   Download,
   Heart,
@@ -14,7 +15,7 @@ import {
 import { SiteFooter } from '../components/SiteFooter';
 import { SiteHeader } from '../components/SiteHeader';
 import { TemplatePreviewCanvas } from '../components/TemplatePreviewCanvas';
-import { CARD_TEMPLATES, CATEGORY_LIST, toBengaliNumber } from '../data/templates';
+import { CARD_TEMPLATES, CATEGORY_LIST, getCategoryLabel, toBengaliNumber } from '../data/templates';
 import type { CardTemplate, ViewMode } from '../types';
 
 export type TemplateSortMode = 'default' | 'popular' | 'latest' | 'most-downloaded';
@@ -22,6 +23,7 @@ export type TemplateSortMode = 'default' | 'popular' | 'latest' | 'most-download
 interface TemplatesPageProps {
   currentView: ViewMode;
   onNavigate: (view: ViewMode) => void;
+  onBack?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   savedCount: number;
@@ -52,6 +54,7 @@ const PAGE_STEP = 24;
 export function TemplatesPage({
   currentView,
   onNavigate,
+  onBack,
   isDark,
   onToggleTheme,
   savedCount,
@@ -119,6 +122,7 @@ export function TemplatesPage({
       return (
         t.name.toLowerCase().includes(q) ||
         t.category.toLowerCase().includes(q) ||
+        getCategoryLabel(t.category).toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
         (t.kickerText || '').toLowerCase().includes(q) ||
         (t.tags || []).some((tag) => tag.toLowerCase().includes(q))
@@ -160,9 +164,19 @@ export function TemplatesPage({
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 sm:px-6">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#4F46E5] dark:text-indigo-400">
-              <Layers className="h-3.5 w-3.5" />
-              <span>{toBengaliNumber(CATEGORY_LIST.length - 1)}টি ক্যাটাগরি</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => (onBack ? onBack() : onNavigate('home'))}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#0F172A] shadow-2xs transition-colors hover:bg-slate-50 dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-100 dark:hover:bg-gray-800"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>ফিরে যান</span>
+              </button>
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#4F46E5] dark:text-indigo-400">
+                <Layers className="h-3.5 w-3.5" />
+                <span>{toBengaliNumber(CATEGORY_LIST.length - 1)}টি ক্যাটাগরি</span>
+              </div>
             </div>
             <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-[#0F172A] sm:text-3xl dark:text-white">
               টেমপ্লেট গ্যালারি
@@ -425,7 +439,7 @@ export function TemplatesPage({
                       <div>
                         <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
                           <span className="truncate font-semibold text-[#4F46E5] dark:text-indigo-400">
-                            {tpl.category}
+                            {getCategoryLabel(tpl.category)}
                           </span>
                           <span className="inline-flex shrink-0 items-center gap-1 font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                             <Download className="h-3 w-3" />

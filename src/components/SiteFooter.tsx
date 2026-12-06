@@ -8,12 +8,14 @@ interface SiteFooterProps {
 }
 
 const FOOTER_CATEGORIES = [
-  { id: 'Breaking News', label: 'Breaking News' },
+  { id: 'Breaking News', label: 'ব্রেকিং নিউজ' },
+  { id: 'টিকটক', label: 'টিকটক ফটোকার্ড' },
   { id: 'Political News', label: 'রাজনৈতিক পোস্টার' },
   { id: 'Festival', label: 'উৎসব ও দিবস' },
   { id: 'Islamic', label: 'ইসলামিক কার্ড' },
   { id: 'Sports', label: 'খেলাধুলা' },
   { id: 'Birthday', label: 'জন্মদিন' },
+  { id: 'Social Media Post', label: 'সোশ্যাল মিডিয়া পোস্ট' },
 ];
 
 export function SiteFooter({ onNavigate, onSelectCategory }: SiteFooterProps) {

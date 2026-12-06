@@ -5,6 +5,7 @@ import {
   isQuoteTemplate,
 } from '../data/templates';
 import type {
+  BackgroundGradient,
   CardSnapshot,
   CardTemplate,
   CustomTextItem,
@@ -39,11 +40,16 @@ interface AlphaBounds {
 interface TextSegment {
   text: string;
   highlighted: boolean;
+  highlightId?: string;
+  bgColor?: string;
+  textColor?: string;
+  style?: 'text' | 'brush' | 'ribbon';
 }
 
 interface WordToken {
   raw: string;
   segments: TextSegment[];
+  trailingSpaceHighlight?: TextHighlight | null;
 }
 
 interface LogoSlot {
@@ -555,6 +561,8 @@ function drawCutoutPortrait(
   photoCrop?: PhotoCrop | null,
   confinedToBox = false,
   photoAdj?: PhotoAdjustments,
+  stickerOutlineWidth = 0,
+  stickerOutlineColor = '#ffffff',
 ): RectBox {
   const { sx, sy, sw, sh } = getSourceRect(img, photoCrop);
   if (!sw || !sh) return box;
@@ -578,7 +586,6 @@ function drawCutoutPortrait(
   const drawW = sw * scale;
   const drawH = sh * scale;
 
-  // Frame-proportional offset when confined inside a bordered box, or full-canvas pan for open cutouts
   const offsetX = confinedToBox
     ? (panX / 100) * Math.max(box.width * 0.6, 120)
     : (panX / 100) * (canvasW * 0.5);
@@ -597,6 +604,42 @@ function drawCutoutPortrait(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
+  if (photoRotation !== 0) {
+    const cx = drawX + centerRatioX * drawW;
+    const cy = drawY + centerRatioY * drawH;
+    ctx.translate(cx, cy);
+    ctx.rotate((photoRotation * Math.PI) / 180);
+    ctx.translate(-cx, -cy);
+  }
+
+  // Crisp sticker cutout outline around transparent alpha silhouette
+  if (stickerOutlineWidth > 0 && typeof document !== 'undefined') {
+    try {
+      const silScale = Math.min(1, 520 / Math.max(drawW, drawH, 1));
+      const silW = Math.max(24, Math.round(drawW * silScale));
+      const silH = Math.max(24, Math.round(drawH * silScale));
+      const off = document.createElement('canvas');
+      off.width = silW;
+      off.height = silH;
+      const octx = off.getContext('2d');
+      if (octx) {
+        octx.drawImage(img, sx, sy, sw, sh, 0, 0, silW, silH);
+        octx.globalCompositeOperation = 'source-in';
+        octx.fillStyle = stickerOutlineColor || '#ffffff';
+        octx.fillRect(0, 0, silW, silH);
+        const steps = 12;
+        for (let i = 0; i < steps; i++) {
+          const ang = (i / steps) * Math.PI * 2;
+          const ox = Math.cos(ang) * stickerOutlineWidth;
+          const oy = Math.sin(ang) * stickerOutlineWidth;
+          ctx.drawImage(off, drawX + ox, drawY + oy, drawW, drawH);
+        }
+      }
+    } catch {
+      // Ignore offscreen security/taint fallback
+    }
+  }
+
   const filterStr = buildPhotoFilter(photoStyle, photoAdj);
   if (filterStr !== 'none') {
     ctx.filter = filterStr;
@@ -607,14 +650,6 @@ function drawCutoutPortrait(
     ctx.shadowBlur = Math.max(22, box.width * 0.045);
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
-  }
-
-  if (photoRotation !== 0) {
-    const cx = drawX + centerRatioX * drawW;
-    const cy = drawY + centerRatioY * drawH;
-    ctx.translate(cx, cy);
-    ctx.rotate((photoRotation * Math.PI) / 180);
-    ctx.translate(-cx, -cy);
   }
 
   ctx.drawImage(img, sx, sy, sw, sh, drawX, drawY, drawW, drawH);
@@ -654,6 +689,9 @@ interface PhotoFrameOptions {
   backdropSecondary?: string;
   clipBounds?: RectBox;
   photoDeleted?: boolean;
+  stickerOutlineWidth?: number;
+  stickerOutlineColor?: string;
+  featherLeft?: boolean;
 }
 
 function tracePhotoFramePath(
@@ -745,11 +783,17 @@ function drawQuotePhotoBox(
           photoCrop,
           false,
           photoAdj,
+          opts.stickerOutlineWidth || 0,
+          opts.stickerOutlineColor || '#ffffff',
         )
       : (() => {
           if (!opts.clipBounds) {
-            ctx.beginPath();
-            ctx.rect(box.x, box.y, box.width, box.height);
+            if (opts.stickerOutlineWidth && opts.stickerOutlineWidth > 0) {
+              drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 34);
+            } else {
+              ctx.beginPath();
+              ctx.rect(box.x, box.y, box.width, box.height);
+            }
             ctx.clip();
           }
           return drawPhotoCover(
@@ -770,7 +814,23 @@ function drawQuotePhotoBox(
             photoAdj,
           );
         })();
+    if (opts.featherLeft && opts.fadeColor) {
+      const fadeGrad = ctx.createLinearGradient(box.x, 0, box.x + box.width * 0.42, 0);
+      fadeGrad.addColorStop(0, opts.fadeColor);
+      fadeGrad.addColorStop(0.45, `${opts.fadeColor}b8`);
+      fadeGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = fadeGrad;
+      ctx.fillRect(box.x - 10, box.y - 20, box.width * 0.52, box.height + 40);
+    }
     ctx.restore();
+    if (!alphaBounds.hasAlpha && opts.stickerOutlineWidth && opts.stickerOutlineWidth > 0) {
+      ctx.save();
+      drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 34);
+      ctx.lineWidth = opts.stickerOutlineWidth;
+      ctx.strokeStyle = opts.stickerOutlineColor || '#ffffff';
+      ctx.stroke();
+      ctx.restore();
+    }
     if (effectiveBorderW && effectiveBorderW > 0) {
       const bBox = opts.clipBounds ? box : resultBox;
       ctx.save();
@@ -965,25 +1025,29 @@ function drawNewsPhotoBox(
   return box;
 }
 
-function buildHighlightMask(text: string, highlights: TextHighlight[]): boolean[] {
-  const mask = Array<boolean>(text.length).fill(false);
+function buildHighlightMask(text: string, highlights: TextHighlight[]): Array<TextHighlight | null> {
+  const mask = Array<TextHighlight | null>(text.length).fill(null);
   for (const h of highlights) {
     if (!h.text || !h.text.trim()) continue;
     const start = Math.max(0, Math.min(text.length, h.start));
     const end = Math.max(start, Math.min(text.length, h.end));
     if (text.slice(start, end) === h.text) {
-      for (let i = start; i < end; i++) mask[i] = true;
+      for (let i = start; i < end; i++) mask[i] = h;
     } else {
       const idx = text.indexOf(h.text);
       if (idx >= 0) {
-        for (let i = idx; i < idx + h.text.length; i++) mask[i] = true;
+        for (let i = idx; i < idx + h.text.length; i++) mask[i] = h;
       }
     }
   }
   return mask;
 }
 
-function tokenizeLine(line: string, lineStartIndex: number, mask: boolean[]): WordToken[] {
+function tokenizeLine(
+  line: string,
+  lineStartIndex: number,
+  mask: Array<TextHighlight | null>,
+): WordToken[] {
   const tokens: WordToken[] = [];
   const regex = /\S+/g;
   let match: RegExpExecArray | null;
@@ -993,26 +1057,460 @@ function tokenizeLine(line: string, lineStartIndex: number, mask: boolean[]): Wo
     const wordStart = lineStartIndex + match.index;
     const segments: TextSegment[] = [];
     let currentText = '';
-    let currentHighlight = mask[wordStart] ?? false;
+    let currentHi: TextHighlight | null = mask[wordStart] ?? null;
+
+    const pushSeg = (txt: string, hi: TextHighlight | null) => {
+      segments.push({
+        text: txt,
+        highlighted: !!hi,
+        highlightId: hi?.id,
+        bgColor: hi?.bgColor,
+        textColor: hi?.textColor,
+        style: hi?.style,
+      });
+    };
 
     for (let i = 0; i < raw.length; i++) {
-      const isHi = mask[wordStart + i] ?? false;
-      if (isHi !== currentHighlight && currentText.length > 0) {
-        segments.push({ text: currentText, highlighted: currentHighlight });
+      const hi = mask[wordStart + i] ?? null;
+      const sameGroup =
+        (hi === null && currentHi === null) ||
+        (hi !== null &&
+          currentHi !== null &&
+          hi.id === currentHi.id &&
+          hi.bgColor === currentHi.bgColor &&
+          hi.textColor === currentHi.textColor);
+      if (!sameGroup && currentText.length > 0) {
+        pushSeg(currentText, currentHi);
         currentText = raw[i];
-        currentHighlight = isHi;
+        currentHi = hi;
       } else {
         currentText += raw[i];
       }
     }
 
     if (currentText.length > 0) {
-      segments.push({ text: currentText, highlighted: currentHighlight });
+      pushSeg(currentText, currentHi);
     }
-    tokens.push({ raw, segments });
+
+    const spaceIdx = wordStart + raw.length;
+    const trailingSpaceHighlight =
+      match.index + raw.length < line.length ? (mask[spaceIdx] ?? null) : null;
+    tokens.push({ raw, segments, trailingSpaceHighlight });
   }
 
   return tokens;
+}
+
+function createBackgroundGradientFill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  grad: BackgroundGradient,
+): CanvasGradient | string {
+  const colors = (grad.colors || []).filter((c) => /^#[0-9a-f]{3,8}$/i.test(c) || c.startsWith('rgb'));
+  if (colors.length === 0) return '#0f172a';
+  if (colors.length === 1) return colors[0];
+
+  let cg: CanvasGradient;
+  if (grad.type === 'radial') {
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.42;
+    const r = Math.max(w, h) * 0.78;
+    cg = ctx.createRadialGradient(cx, cy, Math.max(8, r * 0.06), cx, cy, r);
+  } else {
+    const rad = (((grad.angle ?? 135) - 90) * Math.PI) / 180;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const halfSpan = (Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad))) / 2;
+    const dx = Math.cos(rad) * halfSpan;
+    const dy = Math.sin(rad) * halfSpan;
+    cg = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+  }
+
+  const last = colors.length - 1;
+  colors.forEach((col, i) => {
+    cg.addColorStop(i / last, col);
+  });
+  return cg;
+}
+
+function drawBrushStrokeHighlight(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  yCenter: number,
+  width: number,
+  fontSize: number,
+  bgColor: string,
+  style: 'brush' | 'ribbon' | 'text' = 'brush',
+): void {
+  const padX = style === 'ribbon' ? Math.max(18, fontSize * 0.36) : Math.max(16, fontSize * 0.32);
+  const h = style === 'ribbon' ? fontSize * 1.24 : fontSize * 1.18;
+  const rx = x - padX;
+  const ry = yCenter - h * 0.52;
+  const rw = width + padX * 2;
+
+  ctx.save();
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = bgColor;
+
+  if (style === 'ribbon') {
+    ctx.fillRect(rx, ry, rw, h);
+    ctx.restore();
+    return;
+  }
+
+  // Organic deterministic brush-marker strokes on left & right ends
+  const bristleCount = 9;
+  const seed = Math.abs(Math.round(x * 0.37 + yCenter * 0.71)) + 13;
+  const jit = (i: number, amp: number) => Math.sin(seed * 1.31 + i * 2.17) * amp;
+
+  ctx.beginPath();
+  ctx.moveTo(rx + 6, ry + 2);
+  ctx.quadraticCurveTo(rx + rw * 0.5, ry - 3, rx + rw - 6, ry + 2);
+
+  // Right jagged brush tips
+  for (let i = 0; i <= bristleCount; i++) {
+    const t = i / bristleCount;
+    const by = ry + t * h;
+    const bx = rx + rw + jit(i + 5, 11) + (i % 2 === 0 ? 5 : -4);
+    ctx.lineTo(bx, by);
+  }
+
+  ctx.quadraticCurveTo(rx + rw * 0.5, ry + h + 3, rx + 6, ry + h - 1);
+
+  // Left jagged brush tips
+  for (let i = bristleCount; i >= 0; i--) {
+    const t = i / bristleCount;
+    const by = ry + t * h;
+    const bx = rx + jit(i + 19, 11) - (i % 2 === 0 ? 5 : -3);
+    ctx.lineTo(bx, by);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawChalkboardScienceBackdrop(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  variantKey: string | undefined,
+  chalkTag: string,
+  accentColor: string,
+  fontFamily: string,
+): void {
+  ctx.save();
+  const bgGrad = ctx.createLinearGradient(x, y, x, y + h);
+  bgGrad.addColorStop(0, '#07080b');
+  bgGrad.addColorStop(0.55, '#0e1015');
+  bgGrad.addColorStop(1, '#050608');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(x, y, w, h);
+
+  // Subtle dusty chalkboard radial sheen
+  const dust = ctx.createRadialGradient(x + w * 0.5, y + h * 0.45, 20, x + w * 0.5, y + h * 0.45, w * 0.65);
+  dust.addColorStop(0, 'rgba(255,255,255,0.06)');
+  dust.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = dust;
+  ctx.fillRect(x, y, w, h);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (variantKey === 'physics') {
+    // Physics / Calculus formulas matching screenshot 115120
+    ctx.font = `italic 600 ${Math.round(w * 0.032)}px Georgia, serif`;
+    ctx.fillText('Sₙ = π(R² - (R - h)²)', x + w * 0.03, y + h * 0.27);
+    ctx.fillText('f(x)', x + w * 0.25, y + h * 0.46);
+    ctx.fillText('S = ½', x + w * 0.26, y + h * 0.37);
+    ctx.fillText('A₀ / 2 + Σ Aₙ', x + w * 0.69, y + h * 0.65);
+    ctx.fillText('(b² + c² - a²)²', x + w * 0.67, y + h * 0.14);
+    ctx.fillText('2c', x + w * 0.75, y + h * 0.21);
+
+    // Top-left circuit resistor ladder
+    ctx.lineWidth = 2.6;
+    for (let i = 0; i < 4; i++) {
+      const rx = x + w * (0.04 + i * 0.065);
+      ctx.strokeRect(rx, y + h * 0.05, w * 0.042, h * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(rx + w * 0.021, y + h * 0.105);
+      ctx.lineTo(rx + w * 0.021, y + h * 0.14);
+      ctx.stroke();
+    }
+
+    // Left curve plot
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.07, y + h * 0.36);
+    ctx.lineTo(x + w * 0.07, y + h * 0.51);
+    ctx.lineTo(x + w * 0.22, y + h * 0.51);
+    ctx.moveTo(x + w * 0.075, y + h * 0.49);
+    ctx.bezierCurveTo(x + w * 0.11, y + h * 0.37, x + w * 0.15, y + h * 0.51, x + w * 0.21, y + h * 0.41);
+    ctx.stroke();
+
+    // Right unit circle graph
+    const ucx = x + w * 0.87;
+    const ucy = y + h * 0.37;
+    const ur = w * 0.095;
+    ctx.beginPath();
+    ctx.arc(ucx, ucy, ur, 0, Math.PI * 2);
+    ctx.moveTo(ucx - ur * 1.25, ucy);
+    ctx.lineTo(ucx + ur * 1.25, ucy);
+    ctx.moveTo(ucx, ucy - ur * 1.25);
+    ctx.lineTo(ucx, ucy + ur * 1.25);
+    ctx.moveTo(ucx, ucy);
+    ctx.lineTo(ucx + ur * 0.65, ucy - ur * 0.72);
+    ctx.stroke();
+
+    // Wireframe prism
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.57, y + h * 0.38);
+    ctx.lineTo(x + w * 0.70, y + h * 0.34);
+    ctx.lineTo(x + w * 0.68, y + h * 0.50);
+    ctx.closePath();
+    ctx.stroke();
+  } else {
+    // Chemistry / Math formulas matching screenshots 114944, 114743, 115037
+    ctx.font = `italic 600 ${Math.round(w * 0.032)}px Georgia, serif`;
+    ctx.fillText('x = √(a² - b²) / 2', x + w * 0.025, y + h * 0.15);
+    ctx.fillText('100,24', x + w * 0.055, y + h * 0.31);
+    ctx.fillText('2H₂ + O₂', x + w * 0.028, y + h * 0.46);
+    ctx.fillText('2H₂O', x + w * 0.145, y + h * 0.58);
+    ctx.fillText('H', x + w * 0.195, y + h * 0.71);
+    ctx.fillText('2π · σ²', x + w * 0.62, y + h * 0.67);
+
+    // Chalk test tube left bottom
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, x + w * 0.045, y + h * 0.53, w * 0.068, h * 0.21, [6, 6, 30, 30]);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.062, y + h * 0.63);
+    ctx.lineTo(x + w * 0.095, y + h * 0.68);
+    ctx.stroke();
+
+    // Red atom orbital behind portrait
+    ctx.save();
+    ctx.strokeStyle = accentColor === '#ffffff' ? '#ef4444' : accentColor;
+    ctx.lineWidth = 3.2;
+    const ax = x + w * 0.355;
+    const ay = y + h * 0.33;
+    for (let r = 0; r < 3; r++) {
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate((r * Math.PI) / 3);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, w * 0.095, w * 0.032, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(ax, ay, 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Right side DNA double helix
+    ctx.lineWidth = 2.6;
+    const hx = x + w * 0.89;
+    ctx.beginPath();
+    for (let step = 0; step <= 24; step++) {
+      const py = y + h * 0.06 + (step / 24) * h * 0.68;
+      const dx = Math.sin(step * 0.55) * (w * 0.055);
+      if (step === 0) ctx.moveTo(hx + dx, py);
+      else ctx.lineTo(hx + dx, py);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    for (let step = 0; step <= 24; step++) {
+      const py = y + h * 0.06 + (step / 24) * h * 0.68;
+      const dx = -Math.sin(step * 0.55) * (w * 0.055);
+      if (step === 0) ctx.moveTo(hx + dx, py);
+      else ctx.lineTo(hx + dx, py);
+    }
+    ctx.stroke();
+    for (let step = 2; step < 24; step += 2) {
+      const py = y + h * 0.06 + (step / 24) * h * 0.68;
+      const dx = Math.sin(step * 0.55) * (w * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(hx - dx, py);
+      ctx.lineTo(hx + dx, py);
+      ctx.stroke();
+    }
+
+    // Chalk tag text ("বিষাক্ত মানব" / "Copy Caption")
+    if (chalkTag.trim()) {
+      ctx.save();
+      const tagX = variantKey === 'abbu' ? x + w * 0.77 : x + w * 0.31;
+      const tagY = variantKey === 'abbu' ? y + h * 0.25 : y + h * 0.62;
+      ctx.translate(tagX, tagY);
+      ctx.rotate(-0.14);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.font = `700 ${Math.round(w * 0.038)}px ${fontFamily}`;
+      ctx.fillText(chalkTag.trim(), 0, 0, w * 0.26);
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawTornPaperEdgePath(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  splitY: number,
+  H: number,
+  seed = 17,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(0, splitY);
+  const segments = 68;
+  for (let i = 0; i <= segments; i++) {
+    const px = (i / segments) * W;
+    const wave1 = Math.sin(i * 0.55 + seed) * 26;
+    const wave2 = Math.cos(i * 1.45 + seed * 1.7) * 16;
+    const wave3 = Math.sin(i * 3.1 + seed * 0.4) * 10;
+    const py = splitY + wave1 + wave2 + wave3;
+    ctx.lineTo(px, py);
+  }
+  ctx.lineTo(W, H);
+  ctx.lineTo(0, H);
+  ctx.closePath();
+}
+
+function drawCrimsonFabricTexture(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  c1: string,
+  c2: string,
+): void {
+  ctx.save();
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, c1);
+  grad.addColorStop(1, c2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, w, h);
+
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.lineWidth = 2;
+  for (let gx = x; gx < x + w; gx += 12) {
+    ctx.beginPath();
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + h);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  for (let gy = y; gy < y + h; gy += 10) {
+    ctx.beginPath();
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + w, gy);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawTikTokSocialFooter(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  y: number,
+  h: number,
+  leftText: string,
+  rightText: string,
+  bgColor: string,
+  textColor: string,
+  fontFamily: string,
+  options?: {
+    hideAuthor?: boolean;
+    hideFooter?: boolean;
+    runAuthor?: (fn: () => void) => void;
+    runFooter?: (fn: () => void) => void;
+  },
+): void {
+  const cy = y + h / 2;
+  ctx.save();
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, y, W, h);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(W * 0.03, cy);
+  ctx.lineTo(W * 0.085, cy);
+  ctx.moveTo(W * 0.915, cy);
+  ctx.lineTo(W * 0.97, cy);
+  ctx.stroke();
+
+  if (!options?.hideAuthor && !options?.hideFooter) {
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fillRect(W * 0.475, cy - 16, 2, 32);
+  }
+  ctx.restore();
+
+  const drawLeftAuthor = () => {
+    ctx.save();
+    const fbX = W * 0.125;
+    ctx.fillStyle = '#1877f2';
+    ctx.beginPath();
+    ctx.arc(fbX, cy, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 25px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('f', fbX, cy + 2);
+
+    ctx.fillStyle = textColor;
+    ctx.font = `700 24px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(leftText || 'নিশাত আহমেদ', fbX + 28, cy + 1, W * 0.29);
+    ctx.restore();
+  };
+
+  const drawRightFooter = () => {
+    ctx.save();
+    const ttX = W * 0.505;
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, ttX, cy - 17, 34, 34, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#25f4ee';
+    ctx.font = '900 21px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('♪', ttX + 16, cy + 1);
+    ctx.fillStyle = '#fe2c55';
+    ctx.fillText('♪', ttX + 18, cy + 2);
+
+    ctx.fillStyle = textColor;
+    ctx.font = `700 22px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(rightText || 'nsphotocards.vercel.app', ttX + 44, cy + 1, W * 0.36);
+    ctx.restore();
+  };
+
+  if (!options?.hideAuthor) {
+    if (options?.runAuthor) options.runAuthor(drawLeftAuthor);
+    else drawLeftAuthor();
+  }
+  if (!options?.hideFooter) {
+    if (options?.runFooter) options.runFooter(drawRightFooter);
+    else drawRightFooter();
+  }
 }
 
 function measureWordLine(ctx: CanvasRenderingContext2D, tokens: WordToken[], spaceWidth: number): number {
@@ -1228,6 +1726,19 @@ function drawDefaultBrandBadge(
   return { x: left, y: top, width: size, height: size };
 }
 
+interface FrameTextGroupOptions {
+  hideAuthor?: boolean;
+  authorOffsetX?: number;
+  authorOffsetY?: number;
+  dateOffsetX?: number;
+  dateOffsetY?: number;
+  footerOffsetX?: number;
+  footerOffsetY?: number;
+  authorOpacity?: number;
+  dateOpacity?: number;
+  footerOpacity?: number;
+}
+
 function drawTemplateFrame(
   ctx: CanvasRenderingContext2D,
   template: CardTemplate,
@@ -1249,7 +1760,15 @@ function drawTemplateFrame(
   hideDateBadge: boolean,
   hideFooter: boolean,
   photoAdj?: PhotoAdjustments,
-): { logoSlot: LogoSlot; photoHitBox: RectBox } {
+  bgGradient?: BackgroundGradient,
+  textOpts?: FrameTextGroupOptions,
+): {
+  logoSlot: LogoSlot;
+  photoHitBox: RectBox;
+  authorHitBoxes: RectBox[];
+  dateHitBoxes: RectBox[];
+  footerHitBoxes: RectBox[];
+} {
   const W = template.canvasWidth;
   const H = template.canvasHeight;
   const quoteScale = Math.max(0.5, Math.min(1.6, (qs.quoteMarkSizePercent || 100) / 100));
@@ -1260,6 +1779,96 @@ function drawTemplateFrame(
   const trimmedCta = footerCtaText.trim();
   const trimmedSource = qs.sourceText.trim();
   const shouldDrawPhoto = drawPhotoWithFrame && !photoDeleted;
+  const hideAuthor = Boolean(textOpts?.hideAuthor);
+  const authorOffsetX = textOpts?.authorOffsetX ?? 0;
+  const authorOffsetY = textOpts?.authorOffsetY ?? 0;
+  const dateOffsetX = textOpts?.dateOffsetX ?? 0;
+  const dateOffsetY = textOpts?.dateOffsetY ?? 0;
+  const footerOffsetX = textOpts?.footerOffsetX ?? 0;
+  const footerOffsetY = textOpts?.footerOffsetY ?? 0;
+  const authorOpacity = textOpts?.authorOpacity ?? 1;
+  const dateOpacity = textOpts?.dateOpacity ?? 1;
+  const footerOpacity = textOpts?.footerOpacity ?? 1;
+
+  const authorHitBoxes: RectBox[] = [];
+  const dateHitBoxes: RectBox[] = [];
+  const footerHitBoxes: RectBox[] = [];
+
+  const runOffsetGroup = (
+    ox: number,
+    oy: number,
+    opacityVal: number,
+    boxesOut: RectBox[],
+    fn: () => void,
+  ) => {
+    const clampedAlpha = Math.max(0, Math.min(1, opacityVal));
+    if (clampedAlpha <= 0) return;
+    const dx = ox * W;
+    const dy = oy * H;
+    const origFillText = ctx.fillText.bind(ctx);
+    const origStrokeText = ctx.strokeText.bind(ctx);
+
+    const recordTextHitBox = (text: string, x: number, y: number, maxWidth?: number) => {
+      const clean = String(text ?? '').trim();
+      if (!clean) return;
+      const m = /(\d+(?:\.\d+)?)px/.exec(ctx.font || '');
+      const fSize = m ? parseFloat(m[1]) : 24;
+      const measured = ctx.measureText(clean).width;
+      const w = maxWidth ? Math.min(measured, maxWidth) : measured;
+      const h = fSize * 1.25;
+
+      let bx = x;
+      if (ctx.textAlign === 'center') bx = x - w / 2;
+      else if (ctx.textAlign === 'right' || ctx.textAlign === 'end') bx = x - w;
+
+      let by = y;
+      if (ctx.textBaseline === 'middle') by = y - h / 2;
+      else if (ctx.textBaseline === 'bottom' || ctx.textBaseline === 'alphabetic' || ctx.textBaseline === 'ideographic') {
+        by = y - h * 0.85;
+      }
+
+      const padX = Math.max(16, fSize * 0.45);
+      const padY = Math.max(14, fSize * 0.4);
+      boxesOut.push({
+        x: bx + dx - padX,
+        y: by + dy - padY,
+        width: Math.max(48, w + padX * 2),
+        height: Math.max(38, h + padY * 2),
+      });
+    };
+
+    ctx.save();
+    ctx.globalAlpha = ctx.globalAlpha * clampedAlpha;
+    if (dx !== 0 || dy !== 0) {
+      ctx.translate(dx, dy);
+    }
+    ctx.fillText = ((text: string, x: number, y: number, maxWidth?: number) => {
+      recordTextHitBox(text, x, y, maxWidth);
+      if (maxWidth !== undefined) origFillText(text, x, y, maxWidth);
+      else origFillText(text, x, y);
+    }) as typeof ctx.fillText;
+    ctx.strokeText = ((text: string, x: number, y: number, maxWidth?: number) => {
+      recordTextHitBox(text, x, y, maxWidth);
+      if (maxWidth !== undefined) origStrokeText(text, x, y, maxWidth);
+      else origStrokeText(text, x, y);
+    }) as typeof ctx.strokeText;
+
+    try {
+      fn();
+    } finally {
+      ctx.fillText = origFillText;
+      ctx.strokeText = origStrokeText;
+      ctx.restore();
+    }
+  };
+
+  const runAuthorGroup = (fn: () => void) =>
+    runOffsetGroup(authorOffsetX, authorOffsetY, authorOpacity, authorHitBoxes, fn);
+  const runDateGroup = (fn: () => void) =>
+    runOffsetGroup(dateOffsetX, dateOffsetY, dateOpacity, dateHitBoxes, fn);
+  const runFooterGroup = (fn: () => void) =>
+    runOffsetGroup(footerOffsetX, footerOffsetY, footerOpacity, footerHitBoxes, fn);
+
   let renderedPhotoBox: RectBox = template.photoBox;
 
   const drawQuotePhoto = (box: RectBox, opts: PhotoFrameOptions) => {
@@ -1312,7 +1921,13 @@ function drawTemplateFrame(
     );
   };
 
-  const done = (logoSlot: LogoSlot) => ({ logoSlot, photoHitBox: renderedPhotoBox });
+  const done = (logoSlot: LogoSlot) => ({
+    logoSlot,
+    photoHitBox: renderedPhotoBox,
+    authorHitBoxes,
+    dateHitBoxes,
+    footerHitBoxes,
+  });
 
   switch (template.styleType) {
     case 'quote-arc-halftone': {
@@ -1365,38 +1980,40 @@ function drawTemplateFrame(
         drawQuoteMark(ctx, qs.quoteMarkStyle, W * 0.35, H * 0.675, 116 * quoteScale, qs.quoteMarkColor, true);
       }
 
-      if (qs.authorName || qs.authorTitle) {
-        const cardW = W * 0.44;
-        const cardX = W * 0.47;
-        const cardY = H * 0.78;
-        const cardH = qs.sourceText.trim() ? 186 : 164;
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+        runAuthorGroup(() => {
+          const cardW = W * 0.44;
+          const cardX = W * 0.47;
+          const cardY = H * 0.78;
+          const cardH = qs.sourceText.trim() ? 186 : 164;
 
-        ctx.save();
-        ctx.shadowColor = 'rgba(15,23,42,0.18)';
-        ctx.shadowBlur = 32;
-        ctx.shadowOffsetY = 12;
-        ctx.fillStyle = qs.cardSurfaceColor || palette.badgeBg;
-        drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 36);
-        ctx.fill();
-        ctx.shadowColor = 'transparent';
+          ctx.save();
+          ctx.shadowColor = 'rgba(15,23,42,0.18)';
+          ctx.shadowBlur = 32;
+          ctx.shadowOffsetY = 12;
+          ctx.fillStyle = qs.cardSurfaceColor || palette.badgeBg;
+          drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 36);
+          ctx.fill();
+          ctx.shadowColor = 'transparent';
 
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#111827';
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, cardX + 34, cardY + 28, cardW - 68);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, cardX + 34, cardY + 28, cardW - 68);
 
-        ctx.fillStyle = qs.authorTitleColor || '#334155';
-        ctx.font = `500 25px ${font.family}`;
-        const titleLines = wrapLines(ctx, qs.authorTitle, cardW - 68).slice(0, 2);
-        titleLines.forEach((line, idx) => ctx.fillText(line, cardX + 34, cardY + 84 + idx * 32));
+          ctx.fillStyle = qs.authorTitleColor || '#334155';
+          ctx.font = `500 25px ${font.family}`;
+          const titleLines = wrapLines(ctx, qs.authorTitle, cardW - 68).slice(0, 2);
+          titleLines.forEach((line, idx) => ctx.fillText(line, cardX + 34, cardY + 84 + idx * 32));
 
-        if (qs.sourceText.trim()) {
-          ctx.fillStyle = palette.accent;
-          ctx.font = `600 20px ${font.family}`;
-          ctx.fillText(qs.sourceText.trim(), cardX + 34, cardY + 84 + Math.max(1, titleLines.length) * 32 + 4, cardW - 68);
-        }
-        ctx.restore();
+          if (qs.sourceText.trim()) {
+            ctx.fillStyle = palette.accent;
+            ctx.font = `600 20px ${font.family}`;
+            ctx.fillText(qs.sourceText.trim(), cardX + 34, cardY + 84 + Math.max(1, titleLines.length) * 32 + 4, cardW - 68);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -1404,28 +2021,34 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const metaText = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, metaText, W * 0.085, H * 0.128, 38, palette.badgeBg, palette.badgeText, 19, 'left', 19);
+        runDateGroup(() => {
+          const metaText = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, metaText, W * 0.085, H * 0.128, 38, palette.badgeBg, palette.badgeText, 19, 'left', 19);
+        });
       }
 
-      if (!hideFooter && trimmedUrl) {
-        ctx.save();
-        ctx.fillStyle = palette.accent;
-        ctx.font = `700 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedUrl, W * 0.19, H * 0.088);
-        ctx.restore();
-      }
+      if (!hideFooter && (trimmedUrl || trimmedCta)) {
+        runFooterGroup(() => {
+          if (trimmedUrl) {
+            ctx.save();
+            ctx.fillStyle = palette.accent;
+            ctx.font = `700 26px ${font.family}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedUrl, W * 0.19, H * 0.088);
+            ctx.restore();
+          }
 
-      if (!hideFooter && trimmedCta) {
-        ctx.save();
-        ctx.fillStyle = '#334155';
-        ctx.font = `700 23px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedCta, W * 0.085, H * 0.948, W * 0.36);
-        ctx.restore();
+          if (trimmedCta) {
+            ctx.save();
+            ctx.fillStyle = '#334155';
+            ctx.font = `700 23px ${font.family}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedCta, W * 0.085, H * 0.948, W * 0.36);
+            ctx.restore();
+          }
+        });
       }
 
       return done({ x: W * 0.085, y: H * 0.055, maxWidth: 110, maxHeight: 90, align: 'left', surfaceIsDark: false });
@@ -1473,24 +2096,26 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedSource || trimmedDate)) {
-        const bx = W * 0.085;
-        const by = H * 0.068;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `700 26px ${font.family}`;
-        const topLine = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ') || trimmedSource;
-        ctx.fillText(topLine, bx, by - 10, W * 0.56);
-        if (topLine !== trimmedSource && trimmedSource) {
-          ctx.fillStyle = 'rgba(255,255,255,0.78)';
-          ctx.font = `500 20px ${font.family}`;
-          ctx.fillText(trimmedSource, bx, by + 18, W * 0.56);
-        }
-        ctx.restore();
+        runDateGroup(() => {
+          const bx = W * 0.085;
+          const by = H * 0.068;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 26px ${font.family}`;
+          const topLine = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ') || trimmedSource;
+          ctx.fillText(topLine, bx, by - 10, W * 0.56);
+          if (topLine !== trimmedSource && trimmedSource) {
+            ctx.fillStyle = 'rgba(255,255,255,0.78)';
+            ctx.font = `500 20px ${font.family}`;
+            ctx.fillText(trimmedSource, bx, by + 18, W * 0.56);
+          }
+          ctx.restore();
+        });
       }
 
-      if (qs.authorName || qs.authorTitle) {
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
         const bottomGrad = ctx.createLinearGradient(0, H * 0.72, 0, H);
         bottomGrad.addColorStop(0, 'rgba(2,23,66,0)');
         bottomGrad.addColorStop(0.55, `${palette.bgSecondary}88`);
@@ -1498,34 +2123,38 @@ function drawTemplateFrame(
         ctx.fillStyle = bottomGrad;
         ctx.fillRect(0, H * 0.72, W * 0.56, H * 0.28);
 
-        const ax = W * 0.085;
-        const ay = H * 0.77;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#ffffff';
-        ctx.font = `800 50px ${font.family}`;
-        const nameLines = wrapLines(ctx, qs.authorName, W * 0.5).slice(0, 2);
-        nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 58));
+        runAuthorGroup(() => {
+          const ax = W * 0.085;
+          const ay = H * 0.77;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 50px ${font.family}`;
+          const nameLines = wrapLines(ctx, qs.authorName, W * 0.5).slice(0, 2);
+          nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 58));
 
-        ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-        ctx.font = `500 27px ${font.family}`;
-        const titleY = ay + Math.max(1, nameLines.length) * 58 + 10;
-        wrapLines(ctx, qs.authorTitle, W * 0.5)
-          .slice(0, 2)
-          .forEach((line, idx) => ctx.fillText(line, ax, titleY + idx * 34));
-        ctx.restore();
+          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+          ctx.font = `500 27px ${font.family}`;
+          const titleY = ay + Math.max(1, nameLines.length) * 58 + 10;
+          wrapLines(ctx, qs.authorTitle, W * 0.5)
+            .slice(0, 2)
+            .forEach((line, idx) => ctx.fillText(line, ax, titleY + idx * 34));
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = 'rgba(255,255,255,0.86)';
-        ctx.font = `600 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.92, H * 0.955, W * 0.45);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = 'rgba(255,255,255,0.86)';
+          ctx.font = `600 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.92, H * 0.955, W * 0.45);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.72, y: H * 0.04, maxWidth: 260, maxHeight: 74, align: 'right', surfaceIsDark: true });
@@ -1585,25 +2214,29 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.92, H * 0.078, 44, palette.badgeBg, palette.badgeText, 22, 'right', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.92, H * 0.078, 44, palette.badgeBg, palette.badgeText, 22, 'right', 20);
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#ffffff';
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, cx + 74, cy + 68, cw * 0.52);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, cx + 74, cy + 68, cw * 0.52);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, cx + 74, cy + 116, cw * 0.54);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, cx + 74, cy + 116, cw * 0.54);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.ratingText.trim()) {
@@ -1622,14 +2255,16 @@ function drawTemplateFrame(
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `600 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W / 2, H * 0.92, W * 0.84);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `600 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W / 2, H * 0.92, W * 0.84);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.08, y: H * 0.05, maxWidth: 220, maxHeight: 74, align: 'left', surfaceIsDark: true });
@@ -1683,46 +2318,52 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.font = `600 23px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, W * 0.93, H * 0.072);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = 'rgba(255,255,255,0.9)';
+          ctx.font = `600 23px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, W * 0.93, H * 0.072);
+          ctx.restore();
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, cx + 68, cy + 88, cw * 0.52);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, cx + 68, cy + 88, cw * 0.52);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#475569';
-          ctx.font = `500 25px ${font.family}`;
-          ctx.fillText(subLine, cx + 68, cy + 138, cw * 0.54);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#475569';
+            ctx.font = `500 25px ${font.family}`;
+            ctx.fillText(subLine, cx + 68, cy + 138, cw * 0.54);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideDateBadge && categoryLabel) {
-        ctx.save();
-        const bx = cx + 68;
-        const by = cy + ch - 105;
-        ctx.font = `700 26px ${font.family}`;
-        const bw = Math.min(cw * 0.65, ctx.measureText(categoryLabel).width + 64);
-        ctx.fillStyle = palette.badgeBg;
-        drawRoundedRect(ctx, bx, by, bw, 64, 32);
-        ctx.fill();
-        ctx.fillStyle = palette.badgeText;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(categoryLabel, bx + bw / 2, by + 33, bw - 24);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          const bx = cx + 68;
+          const by = cy + ch - 105;
+          ctx.font = `700 26px ${font.family}`;
+          const bw = Math.min(cw * 0.65, ctx.measureText(categoryLabel).width + 64);
+          ctx.fillStyle = palette.badgeBg;
+          drawRoundedRect(ctx, bx, by, bw, 64, 32);
+          ctx.fill();
+          ctx.fillStyle = palette.badgeText;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(categoryLabel, bx + bw / 2, by + 33, bw - 24);
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -1731,13 +2372,15 @@ function drawTemplateFrame(
         }
         const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
         if (footerMeta) {
-          ctx.save();
-          ctx.fillStyle = palette.footerText;
-          ctx.font = `700 24px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(footerMeta, W * 0.93, H * 0.908, W * 0.62);
-          ctx.restore();
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = palette.footerText;
+            ctx.font = `700 24px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(footerMeta, W * 0.93, H * 0.908, W * 0.62);
+            ctx.restore();
+          });
         }
       }
 
@@ -1769,14 +2412,16 @@ function drawTemplateFrame(
       ctx.restore();
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.accent;
-        ctx.font = `700 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(topMeta, W * 0.075, H * 0.062, W * 0.65);
-        ctx.restore();
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          ctx.font = `700 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(topMeta, W * 0.075, H * 0.062, W * 0.65);
+          ctx.restore();
+        });
       }
 
       if (showQuotes) {
@@ -1794,34 +2439,38 @@ function drawTemplateFrame(
         });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.095;
-        const ay = H * 0.63;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, ax, ay, W * 0.46);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.095;
+          const ay = H * 0.63;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, ax, ay, W * 0.46);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        ctx.fillStyle = qs.authorTitleColor || '#334155';
-        ctx.font = `500 25px ${font.family}`;
-        wrapLines(ctx, subLine, W * 0.46)
-          .slice(0, 2)
-          .forEach((line, idx) => ctx.fillText(line, ax, ay + 48 + idx * 34));
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          ctx.fillStyle = qs.authorTitleColor || '#334155';
+          ctx.font = `500 25px ${font.family}`;
+          wrapLines(ctx, subLine, W * 0.46)
+            .slice(0, 2)
+            .forEach((line, idx) => ctx.fillText(line, ax, ay + 48 + idx * 34));
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.94, H * 0.942, W * 0.56);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.94, H * 0.942, W * 0.56);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.06, y: H * 0.91, maxWidth: 240, maxHeight: 68, align: 'left', surfaceIsDark: true });
@@ -1851,42 +2500,48 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.08, H * 0.072, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.08, H * 0.072, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W * 0.15, H * 0.215, 118 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.08;
-        const ay = H * 0.775;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `italic 700 32px ${font.family}`;
-        ctx.fillText(`${qs.authorName},`, ax, ay, W * 0.45);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.08;
+          const ay = H * 0.775;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `italic 700 32px ${font.family}`;
+          ctx.fillText(`${qs.authorName},`, ax, ay, W * 0.45);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        ctx.fillStyle = qs.authorTitleColor || '#e2e8f0';
-        ctx.font = `italic 500 24px ${font.family}`;
-        wrapLines(ctx, subLine, W * 0.45)
-          .slice(0, 2)
-          .forEach((line, idx) => ctx.fillText(line, ax, ay + 42 + idx * 32));
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          ctx.fillStyle = qs.authorTitleColor || '#e2e8f0';
+          ctx.font = `italic 500 24px ${font.family}`;
+          wrapLines(ctx, subLine, W * 0.45)
+            .slice(0, 2)
+            .forEach((line, idx) => ctx.fillText(line, ax, ay + 42 + idx * 32));
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.92, H * 0.935, W * 0.52);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.92, H * 0.935, W * 0.52);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.075, y: H * 0.9, maxWidth: 240, maxHeight: 70, align: 'left', surfaceIsDark: true });
@@ -1910,14 +2565,16 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedSource || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedSource, trimmedDate].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = '#334155';
-        ctx.font = `600 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(topMeta, W * 0.055, H * 0.062, W * 0.72);
-        ctx.restore();
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedSource, trimmedDate].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = '#334155';
+          ctx.font = `600 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(topMeta, W * 0.055, H * 0.062, W * 0.72);
+          ctx.restore();
+        });
       }
 
       if (shouldDrawPhoto) {
@@ -1932,38 +2589,42 @@ function drawTemplateFrame(
         drawQuoteMark(ctx, qs.quoteMarkStyle, W * 0.455, H * 0.725, 195 * quoteScale, qs.quoteMarkColor, true);
       }
 
-      if (qs.authorName) {
-        const ax = W * 0.095;
-        const ay = H * 0.655;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorTitleColor || '#475569';
-        ctx.font = `600 26px ${font.family}`;
-        ctx.fillText('বলেছেন:', ax, ay);
-
-        ctx.fillStyle = qs.authorNameColor || '#111827';
-        ctx.font = `800 50px ${font.family}`;
-        const nameLines = wrapLines(ctx, qs.authorName, W * 0.34).slice(0, 2);
-        nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + 36 + idx * 58));
-
-        if (qs.authorTitle) {
+      if (!hideAuthor && qs.authorName) {
+        runAuthorGroup(() => {
+          const ax = W * 0.095;
+          const ay = H * 0.655;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
           ctx.fillStyle = qs.authorTitleColor || '#475569';
-          ctx.font = `500 23px ${font.family}`;
-          ctx.fillText(qs.authorTitle, ax, ay + 42 + nameLines.length * 58, W * 0.34);
-        }
-        ctx.restore();
+          ctx.font = `600 26px ${font.family}`;
+          ctx.fillText('বলেছেন:', ax, ay);
+
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `800 50px ${font.family}`;
+          const nameLines = wrapLines(ctx, qs.authorName, W * 0.34).slice(0, 2);
+          nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + 36 + idx * 58));
+
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || '#475569';
+            ctx.font = `500 23px ${font.family}`;
+            ctx.fillText(qs.authorTitle, ax, ay + 42 + nameLines.length * 58, W * 0.34);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = '#334155';
-        ctx.font = `700 23px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.095, H * 0.948, W * 0.78);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = '#334155';
+          ctx.font = `700 23px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.095, H * 0.948, W * 0.78);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.87, y: H * 0.04, maxWidth: 96, maxHeight: 74, align: 'right', surfaceIsDark: false });
@@ -1995,31 +2656,35 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.94, H * 0.065, 42, palette.badgeBg, palette.badgeText, 21, 'right', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.94, H * 0.065, 42, palette.badgeBg, palette.badgeText, 21, 'right', 20);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W * 0.115, H * 0.19, 86 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.085;
-        const ay = H * 0.71;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#111827';
-        ctx.font = `800 34px ${font.family}`;
-        ctx.fillText(`- ${qs.authorName}`, ax, ay, W * 0.42);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.085;
+          const ay = H * 0.71;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `800 34px ${font.family}`;
+          ctx.fillText(`- ${qs.authorName}`, ax, ay, W * 0.42);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#374151';
-          ctx.font = `500 25px ${font.family}`;
-          ctx.fillText(subLine, ax + 18, ay + 42, W * 0.42);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#374151';
+            ctx.font = `500 25px ${font.family}`;
+            ctx.fillText(subLine, ax + 18, ay + 42, W * 0.42);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -2027,14 +2692,18 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 96, W, 14);
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 82, W, 82);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `600 26px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
         const combined = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        if (combined) ctx.fillText(combined, W / 2, H - 41, W - 80);
-        ctx.restore();
+        if (combined) {
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = palette.footerText;
+            ctx.font = `600 26px ${font.family}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(combined, W / 2, H - 41, W - 80);
+            ctx.restore();
+          });
+        }
       }
 
       return done({ x: W * 0.055, y: H * 0.036, maxWidth: 260, maxHeight: 74, align: 'left', surfaceIsDark: false });
@@ -2118,25 +2787,29 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.955, 36, 40, palette.badgeBg, palette.badgeText, 20, 'right', 19);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.955, 36, 40, palette.badgeBg, palette.badgeText, 20, 'right', 19);
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#ffffff';
-        ctx.font = `800 34px ${font.family}`;
-        ctx.fillText(`- ${qs.authorName}`, W * 0.06, H - footerH - 135, W * 0.48);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 34px ${font.family}`;
+          ctx.fillText(`- ${qs.authorName}`, W * 0.06, H - footerH - 135, W * 0.48);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#fde68a';
-          ctx.font = `500 22px ${font.family}`;
-          ctx.fillText(subLine, W * 0.075, H - footerH - 92, W * 0.48);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#fde68a';
+            ctx.font = `500 22px ${font.family}`;
+            ctx.fillText(subLine, W * 0.075, H - footerH - 92, W * 0.48);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -2144,13 +2817,15 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - footerH, W, footerH);
         const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
         if (footerMeta) {
-          ctx.save();
-          ctx.fillStyle = palette.footerText;
-          ctx.font = `600 22px ${font.family}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(footerMeta, W / 2, H - footerH / 2, W - 96);
-          ctx.restore();
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = palette.footerText;
+            ctx.font = `600 22px ${font.family}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(footerMeta, W / 2, H - footerH / 2, W - 96);
+            ctx.restore();
+          });
         }
       }
 
@@ -2183,43 +2858,49 @@ function drawTemplateFrame(
       ctx.restore();
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.92, H * 0.074, 42, palette.badgeBg, palette.badgeText, 21, 'right', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.92, H * 0.074, 42, palette.badgeBg, palette.badgeText, 21, 'right', 20);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, bx + 65, by - 10, 134 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.11;
-        const ay = by + bh + 44;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `800 50px ${font.family}`;
-        const nameLines = wrapLines(ctx, qs.authorName, W * 0.36).slice(0, 2);
-        nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 56));
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.11;
+          const ay = by + bh + 44;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 50px ${font.family}`;
+          const nameLines = wrapLines(ctx, qs.authorName, W * 0.36).slice(0, 2);
+          nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 56));
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#1f2937';
-          ctx.font = `500 25px ${font.family}`;
-          ctx.fillText(subLine, ax, ay + Math.max(1, nameLines.length) * 56 + 12, W * 0.38);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#1f2937';
+            ctx.font = `500 25px ${font.family}`;
+            ctx.fillText(subLine, ax, ay + Math.max(1, nameLines.length) * 56 + 12, W * 0.38);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = '#334155';
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.92, H * 0.945, W * 0.56);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = '#334155';
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.92, H * 0.945, W * 0.56);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.08, y: H * 0.05, maxWidth: 220, maxHeight: 74, align: 'left', surfaceIsDark: false });
@@ -2284,21 +2965,27 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.05, H * 0.165, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.05, H * 0.165, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        });
       }
 
       const barY = by + bh - 145;
-      ctx.save();
-      ctx.fillStyle = palette.accent;
-      ctx.fillRect(bx + 48, barY, bw - 96, 8);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = qs.authorNameColor || '#ffffff';
-      ctx.font = `800 28px ${font.family}`;
-      const authorLabel = [qs.authorName, qs.authorTitle, trimmedSource].filter(Boolean).join(' - ');
-      ctx.fillText(authorLabel, bx + 48, barY + 22, bw - 96);
-      ctx.restore();
+      if (!hideAuthor) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          ctx.fillRect(bx + 48, barY, bw - 96, 8);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 28px ${font.family}`;
+          const authorLabel = [qs.authorName, qs.authorTitle, trimmedSource].filter(Boolean).join(' - ');
+          ctx.fillText(authorLabel, bx + 48, barY + 22, bw - 96);
+          ctx.restore();
+        });
+      }
 
       if (!hideFooter) {
         if (qs.showSocialIcons) {
@@ -2306,13 +2993,15 @@ function drawTemplateFrame(
         }
         const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
         if (footerMeta) {
-          ctx.save();
-          ctx.fillStyle = '#0f172a';
-          ctx.font = `700 24px ${font.family}`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(footerMeta, qs.showSocialIcons ? W * 0.25 : W * 0.055, H * 0.932, W * 0.68);
-          ctx.restore();
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = '#0f172a';
+            ctx.font = `700 24px ${font.family}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(footerMeta, qs.showSocialIcons ? W * 0.25 : W * 0.055, H * 0.932, W * 0.68);
+            ctx.restore();
+          });
         }
       }
 
@@ -2352,8 +3041,10 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.055, H * 0.068, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.055, H * 0.068, 42, palette.badgeBg, palette.badgeText, 21, 'left', 20);
+        });
       }
 
       const bx = W * 0.382;
@@ -2374,36 +3065,40 @@ function drawTemplateFrame(
         drawQuoteMark(ctx, qs.quoteMarkStyle, bx + 130, by - 25, 130 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.625;
-        const ay = H * 0.835;
-        ctx.save();
-        ctx.fillStyle = qs.cardSurfaceColor || '#910955';
-        ctx.fillRect(ax - 22, ay, 12, 66);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, ax, ay - 2, W * 0.34);
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.625;
+          const ay = H * 0.835;
+          ctx.save();
+          ctx.fillStyle = qs.cardSurfaceColor || '#910955';
+          ctx.fillRect(ax - 22, ay, 12, 66);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, ax, ay - 2, W * 0.34);
 
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#334155';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, ax, ay + 42, W * 0.34);
-        }
-        ctx.restore();
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#334155';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, ax, ay + 42, W * 0.34);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = '#334155';
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.055, H * 0.942, W * 0.52);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = '#334155';
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.055, H * 0.942, W * 0.52);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.82, y: H * 0.035, maxWidth: 160, maxHeight: 90, align: 'right', surfaceIsDark: false });
@@ -2426,81 +3121,89 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        ctx.save();
-        const bx = W * 0.082;
-        const by = H * 0.14;
-        const bw = W * 0.31;
+        runDateGroup(() => {
+          ctx.save();
+          const bx = W * 0.082;
+          const by = H * 0.14;
+          const bw = W * 0.31;
 
-        ctx.fillStyle = palette.borderColor;
-        ctx.beginPath();
-        ctx.moveTo(bx + 18, by - 14);
-        ctx.lineTo(bx + bw + 18, by - 26);
-        ctx.lineTo(bx + bw + 18, by + 114);
-        ctx.lineTo(bx + 18, by + 122);
-        ctx.closePath();
-        ctx.fill();
+          ctx.fillStyle = palette.borderColor;
+          ctx.beginPath();
+          ctx.moveTo(bx + 18, by - 14);
+          ctx.lineTo(bx + bw + 18, by - 26);
+          ctx.lineTo(bx + bw + 18, by + 114);
+          ctx.lineTo(bx + 18, by + 122);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.fillStyle = qs.cardSurfaceColor || '#ffffff';
-        ctx.beginPath();
-        ctx.moveTo(bx, by + 16);
-        ctx.lineTo(bx + bw, by - 14);
-        ctx.lineTo(bx + bw, by + 122);
-        ctx.lineTo(bx + bw * 0.62, by + 128);
-        ctx.lineTo(bx + bw * 0.48, by + 166);
-        ctx.lineTo(bx + bw * 0.5, by + 130);
-        ctx.lineTo(bx, by + 134);
-        ctx.closePath();
-        ctx.fill();
+          ctx.fillStyle = qs.cardSurfaceColor || '#ffffff';
+          ctx.beginPath();
+          ctx.moveTo(bx, by + 16);
+          ctx.lineTo(bx + bw, by - 14);
+          ctx.lineTo(bx + bw, by + 122);
+          ctx.lineTo(bx + bw * 0.62, by + 128);
+          ctx.lineTo(bx + bw * 0.48, by + 166);
+          ctx.lineTo(bx + bw * 0.5, by + 130);
+          ctx.lineTo(bx, by + 134);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.fillStyle = palette.badgeText;
-        ctx.font = `900 46px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(categoryLabel, bx + bw / 2, by + 63, bw - 30);
-        ctx.restore();
+          ctx.fillStyle = palette.badgeText;
+          ctx.font = `900 46px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(categoryLabel, bx + bw / 2, by + 63, bw - 30);
+          ctx.restore();
+        });
       }
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = '#fde68a';
-        ctx.font = `600 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, W * 0.92, H * 0.065);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#fde68a';
+          ctx.font = `600 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, W * 0.92, H * 0.065);
+          ctx.restore();
+        });
       }
 
-      if (trimmedSource || qs.authorName || qs.authorTitle) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedSource) {
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `800 44px ${font.family}`;
-          ctx.fillText(trimmedSource, W * 0.082, H * 0.74, W * 0.48);
-        }
-        if (qs.authorName) {
-          ctx.fillStyle = qs.authorNameColor || '#ffffff';
-          ctx.font = `800 32px ${font.family}`;
-          ctx.fillText(qs.authorName, W * 0.082, H * 0.895, W * 0.42);
-        }
-        if (qs.authorTitle) {
-          ctx.fillStyle = qs.authorTitleColor || '#d6d3d1';
-          ctx.font = `500 22px ${font.family}`;
-          ctx.fillText(qs.authorTitle, W * 0.082, H * 0.928, W * 0.42);
-        }
-        ctx.restore();
+      if (!hideAuthor && (trimmedSource || qs.authorName || qs.authorTitle)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedSource) {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `800 44px ${font.family}`;
+            ctx.fillText(trimmedSource, W * 0.082, H * 0.74, W * 0.48);
+          }
+          if (qs.authorName) {
+            ctx.fillStyle = qs.authorNameColor || '#ffffff';
+            ctx.font = `800 32px ${font.family}`;
+            ctx.fillText(qs.authorName, W * 0.082, H * 0.895, W * 0.42);
+          }
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || '#d6d3d1';
+            ctx.font = `500 22px ${font.family}`;
+            ctx.fillText(qs.authorTitle, W * 0.082, H * 0.928, W * 0.42);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
-        const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W * 0.92, H * 0.955, W * 0.48);
-        ctx.restore();
+        runFooterGroup(() => {
+          const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W * 0.92, H * 0.955, W * 0.48);
+          ctx.restore();
+        });
       }
 
       return done({ x: W * 0.082, y: H * 0.04, maxWidth: 200, maxHeight: 74, align: 'left', surfaceIsDark: true });
@@ -2527,35 +3230,41 @@ function drawTemplateFrame(
 
       const cta = hideFooter ? '' : trimmedCta;
       if (cta) {
-        const pillX = (W - 340) / 2;
-        const pillY = box.y + box.height + 36;
-        ctx.fillStyle = palette.accent;
-        drawRoundedRect(ctx, pillX, pillY, 340, 64, 32);
-        ctx.fill();
-        for (const dir of [-1, 1]) {
-          for (let i = 1; i <= 3; i++) {
-            ctx.beginPath();
-            ctx.arc(W / 2 + dir * (188 + i * 22), pillY + 32, 7 + (3 - i), 0, Math.PI * 2);
-            ctx.fillStyle = palette.accent;
-            ctx.fill();
+        runFooterGroup(() => {
+          const pillX = (W - 340) / 2;
+          const pillY = box.y + box.height + 36;
+          ctx.fillStyle = palette.accent;
+          drawRoundedRect(ctx, pillX, pillY, 340, 64, 32);
+          ctx.fill();
+          for (const dir of [-1, 1]) {
+            for (let i = 1; i <= 3; i++) {
+              ctx.beginPath();
+              ctx.arc(W / 2 + dir * (188 + i * 22), pillY + 32, 7 + (3 - i), 0, Math.PI * 2);
+              ctx.fillStyle = palette.accent;
+              ctx.fill();
+            }
           }
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `700 30px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cta, W / 2, pillY + 34, 310);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 30px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cta, W / 2, pillY + 34, 310);
+        });
       }
 
       const dText = hideDateBadge ? '' : trimmedDate;
       const kText = hideDateBadge ? '' : categoryLabel;
       const urlText = hideFooter ? '' : trimmedUrl;
-      ctx.fillStyle = palette.footerText;
-      ctx.font = `600 24px ${font.family}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
       const meta = [kText, dText, urlText].filter(Boolean).join('  •  ');
-      if (meta) ctx.fillText(meta, 54, H - 52, W - 360);
+      if (meta) {
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `600 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(meta, 54, H - 52, W - 360);
+        });
+      }
 
       return done({ x: 880, y: H - 98, maxWidth: 266, maxHeight: 76, align: 'right', surfaceIsDark: isDarkColor(palette.footerBg) });
     }
@@ -2576,7 +3285,9 @@ function drawTemplateFrame(
       ctx.fillRect(0, H * 0.58, W, H - H * 0.58);
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 48, 44, 56, palette.badgeBg, palette.badgeText, 8, 'left', 26);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 48, 44, 56, palette.badgeBg, palette.badgeText, 8, 'left', 26);
+        });
       }
 
       ctx.fillStyle = palette.footerBg;
@@ -2586,11 +3297,13 @@ function drawTemplateFrame(
         .filter(Boolean)
         .join('  •  ');
       if (footerMeta) {
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 28px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W / 2, H - 44, W - 96);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 28px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W / 2, H - 44, W - 96);
+        });
       }
 
       return done({ x: 880, y: 36, maxWidth: 272, maxHeight: 72, align: 'right', surfaceIsDark: true });
@@ -2607,7 +3320,9 @@ function drawTemplateFrame(
       ctx.fillRect(0, 0, W, 92);
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 52, 20, 52, palette.badgeBg, palette.badgeText, 6, 'left', 26);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 52, 20, 52, palette.badgeBg, palette.badgeText, 6, 'left', 26);
+        });
       }
 
       const box = template.photoBox;
@@ -2625,11 +3340,13 @@ function drawTemplateFrame(
         .filter(Boolean)
         .join('  •  ');
       if (footerMeta) {
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 26px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W / 2, H - 38, W - 96);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 26px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W / 2, H - 38, W - 96);
+        });
       }
 
       return done({ x: 880, y: 14, maxWidth: 268, maxHeight: 64, align: 'right', surfaceIsDark: true });
@@ -2649,21 +3366,23 @@ function drawTemplateFrame(
       ctx.fillStyle = palette.accent;
       ctx.fillRect(64, 58, W - 128, 6);
 
-      if (!hideDateBadge) {
-        if (categoryLabel) {
-          ctx.fillStyle = palette.accent;
-          ctx.font = `700 26px ${font.family}`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(categoryLabel, 64, 88, W * 0.48);
-        }
-        if (trimmedDate) {
-          ctx.fillStyle = '#334155';
-          ctx.font = `500 23px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedDate, W - 64, 88);
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            ctx.fillStyle = palette.accent;
+            ctx.font = `700 26px ${font.family}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(categoryLabel, 64, 88, W * 0.48);
+          }
+          if (trimmedDate) {
+            ctx.fillStyle = '#334155';
+            ctx.font = `500 23px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedDate, W - 64, 88);
+          }
+        });
       }
 
       const box = template.photoBox;
@@ -2680,11 +3399,13 @@ function drawTemplateFrame(
 
       const edFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && edFooter) {
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(edFooter, 96, H - 93, W - 390);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(edFooter, 96, H - 93, W - 390);
+        });
       }
 
       return done({ x: 860, y: H - 127, maxWidth: 250, maxHeight: 68, align: 'right', surfaceIsDark: isDarkColor(palette.footerBg) });
@@ -2709,11 +3430,15 @@ function drawTemplateFrame(
         drawNewsPhoto(box);
       }
 
-      if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, box.x + 20, box.y + 20, 44, palette.badgeBg, palette.badgeText, 8, 'left', 24);
-      }
-      if (!hideDateBadge && trimmedDate) {
-        drawPillBadge(ctx, trimmedDate, box.x + box.width - 20, box.y + 20, 40, 'rgba(15,23,42,0.78)', '#ffffff', 8, 'right', 20);
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            drawPillBadge(ctx, categoryLabel, box.x + 20, box.y + 20, 44, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+          }
+          if (trimmedDate) {
+            drawPillBadge(ctx, trimmedDate, box.x + box.width - 20, box.y + 20, 40, 'rgba(15,23,42,0.78)', '#ffffff', 8, 'right', 20);
+          }
+        });
       }
 
       ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
@@ -2721,13 +3446,15 @@ function drawTemplateFrame(
 
       const fbFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && fbFooter) {
-        ctx.fillStyle = palette.bgPrimary;
-        ctx.fillRect(W / 2 - 260, H - 68, 520, 52);
-        ctx.fillStyle = palette.accent;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(fbFooter, W / 2, H - 42, 490);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.bgPrimary;
+          ctx.fillRect(W / 2 - 260, H - 68, 520, 52);
+          ctx.fillStyle = palette.accent;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(fbFooter, W / 2, H - 42, 490);
+        });
       }
 
       return done({ x: W / 2 - 150, y: 14, maxWidth: 300, maxHeight: 62, align: 'center', surfaceIsDark: true });
@@ -2774,11 +3501,13 @@ function drawTemplateFrame(
         .filter(Boolean)
         .join('  •  ');
       if (meta) {
-        ctx.fillStyle = palette.accent;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(meta, W / 2, H - 68, W - 140);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.accent;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(meta, W / 2, H - 68, W - 140);
+        });
       }
 
       return done({ x: W / 2 - 150, y: 12, maxWidth: 300, maxHeight: 66, align: 'center', surfaceIsDark: true });
@@ -2795,7 +3524,9 @@ function drawTemplateFrame(
       ctx.fillRect(0, 0, W, 14);
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, W / 2, 34, 46, palette.badgeBg, palette.badgeText, 23, 'center', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2, 34, 46, palette.badgeBg, palette.badgeText, 23, 'center', 24);
+        });
       }
 
       const box = template.photoBox;
@@ -2811,22 +3542,27 @@ function drawTemplateFrame(
       ctx.fillRect(0, H - 108, W, 108);
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.fillStyle = palette.footerText;
-        ctx.globalAlpha = 0.82;
-        ctx.font = `600 22px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, 54, H - 54, 290);
-        ctx.globalAlpha = 1;
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.globalAlpha = ctx.globalAlpha * 0.82;
+          ctx.font = `600 22px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, 54, H - 54, 290);
+          ctx.restore();
+        });
       }
 
       const shFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && shFooter) {
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(shFooter, W / 2 + 25, H - 54, 470);
+        runFooterGroup(() => {
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(shFooter, W / 2 + 25, H - 54, 470);
+        });
       }
 
       return done({ x: 880, y: H - 92, maxWidth: 266, maxHeight: 74, align: 'right', surfaceIsDark: isDarkColor(palette.footerBg) });
@@ -2875,32 +3611,36 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W * 0.075, H * 0.068, 48, palette.badgeBg, palette.badgeText, 24, 'left', 23);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W * 0.075, H * 0.068, 48, palette.badgeBg, palette.badgeText, 24, 'left', 23);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W * 0.125, H * 0.195, 92 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        const ax = W * 0.085;
-        const ay = H * 0.795;
-        ctx.save();
-        ctx.fillStyle = palette.accent;
-        ctx.fillRect(ax - 18, ay + 4, 8, 92);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `800 42px ${font.family}`;
-        ctx.fillText(qs.authorName, ax, ay, W * 0.45);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#d1fae5';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, ax, ay + 54, W * 0.45);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = W * 0.085;
+          const ay = H * 0.795;
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          ctx.fillRect(ax - 18, ay + 4, 8, 92);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 42px ${font.family}`;
+          ctx.fillText(qs.authorName, ax, ay, W * 0.45);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#d1fae5';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, ax, ay + 54, W * 0.45);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -2909,13 +3649,15 @@ function drawTemplateFrame(
         }
         const rgFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
         if (rgFooter) {
-          ctx.save();
-          ctx.fillStyle = palette.footerText;
-          ctx.font = `700 24px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(rgFooter, W * 0.925, H * 0.925, W * 0.56);
-          ctx.restore();
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = palette.footerText;
+            ctx.font = `700 24px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(rgFooter, W * 0.925, H * 0.925, W * 0.56);
+            ctx.restore();
+          });
         }
       }
 
@@ -2962,57 +3704,63 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 85, 58, 48, palette.badgeBg, palette.badgeText, 8, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 85, 58, 48, palette.badgeBg, palette.badgeText, 8, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 132, 275, 118 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle) {
-        const ax = 85;
-        const ay = 400;
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 46px ${font.family}`;
-        const nameLines = wrapLines(ctx, qs.authorName, 490).slice(0, 2);
-        nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 54));
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          const ax = 85;
+          const ay = 400;
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 46px ${font.family}`;
+          const nameLines = wrapLines(ctx, qs.authorName, 490).slice(0, 2);
+          nameLines.forEach((line, idx) => ctx.fillText(line, ax, ay + idx * 54));
 
-        if (qs.authorTitle) {
-          ctx.fillStyle = qs.authorTitleColor || '#475569';
-          ctx.font = `500 25px ${font.family}`;
-          wrapLines(ctx, qs.authorTitle, 490)
-            .slice(0, 2)
-            .forEach((line, idx) => ctx.fillText(line, ax, ay + Math.max(1, nameLines.length) * 54 + 10 + idx * 32));
-        }
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || '#475569';
+            ctx.font = `500 25px ${font.family}`;
+            wrapLines(ctx, qs.authorTitle, 490)
+              .slice(0, 2)
+              .forEach((line, idx) => ctx.fillText(line, ax, ay + Math.max(1, nameLines.length) * 54 + 10 + idx * 32));
+          }
 
-        if (trimmedSource) {
-          ctx.fillStyle = palette.accent;
-          ctx.font = `700 22px ${font.family}`;
-          ctx.fillText(trimmedSource, ax, 690, 490);
-        }
-        ctx.restore();
+          if (trimmedSource) {
+            ctx.fillStyle = palette.accent;
+            ctx.font = `700 22px ${font.family}`;
+            ctx.fillText(trimmedSource, ax, 690, 490);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(26, H - 104, W - 26, 104);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) {
-          ctx.fillText(trimmedCta, 85, H - 52);
-        }
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 64, H - 52);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) {
+            ctx.fillText(trimmedCta, 85, H - 52);
+          }
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 64, H - 52);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 220, y: 50, maxWidth: 160, maxHeight: 74, align: 'right', surfaceIsDark: false });
@@ -3030,19 +3778,21 @@ function drawTemplateFrame(
       ctx.lineWidth = 3;
       ctx.strokeRect(24, 24, W - 48, H - 48);
 
-      if (!hideDateBadge) {
-        if (categoryLabel) {
-          drawPillBadge(ctx, categoryLabel, 64, 44, 52, palette.badgeBg, palette.badgeText, 10, 'left', 26);
-        }
-        if (trimmedDate) {
-          ctx.save();
-          ctx.fillStyle = '#fecaca';
-          ctx.font = `600 24px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedDate, W - 64, 70);
-          ctx.restore();
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            drawPillBadge(ctx, categoryLabel, 64, 44, 52, palette.badgeBg, palette.badgeText, 10, 'left', 26);
+          }
+          if (trimmedDate) {
+            ctx.save();
+            ctx.fillStyle = '#fecaca';
+            ctx.font = `600 24px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedDate, W - 64, 70);
+            ctx.restore();
+          }
+        });
       }
 
       const box = template.photoBox;
@@ -3064,13 +3814,15 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 86, W, 5);
         const meta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
         if (meta) {
-          ctx.save();
-          ctx.fillStyle = palette.footerText;
-          ctx.font = `700 26px ${font.family}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(meta, W / 2, H - 41, W - 96);
-          ctx.restore();
+          runFooterGroup(() => {
+            ctx.save();
+            ctx.fillStyle = palette.footerText;
+            ctx.font = `700 26px ${font.family}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(meta, W / 2, H - 41, W - 96);
+            ctx.restore();
+          });
         }
       }
 
@@ -3132,30 +3884,36 @@ function drawTemplateFrame(
       ctx.restore();
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, gy - 25, 50, palette.badgeBg, palette.badgeText, 25, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, gy - 25, 50, palette.badgeBg, palette.badgeText, 25, 'center', 22);
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `800 32px ${font.family}`;
-        const label = [qs.authorName, qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        ctx.fillText(label, W / 2, gy + gh - 58, gw - 80);
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 32px ${font.family}`;
+          const label = [qs.authorName, qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          ctx.fillText(label, W / 2, gy + gh - 58, gw - 80);
+          ctx.restore();
+        });
       }
 
       if (!hideFooter && (trimmedCta || trimmedUrl)) {
         const footerMeta = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(footerMeta, W / 2, H - 68, W - 120);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(footerMeta, W / 2, H - 68, W - 120);
+          ctx.restore();
+        });
       }
 
       return done({ x: 64, y: 42, maxWidth: 180, maxHeight: 70, align: 'left', surfaceIsDark: true });
@@ -3200,25 +3958,29 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 86, 138, 52, palette.badgeBg, palette.badgeText, 8, 'left', 25);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 86, 138, 52, palette.badgeBg, palette.badgeText, 8, 'left', 25);
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 94, W, 94);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `800 27px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
-        if (leftMeta) ctx.fillText(leftMeta, 58, H - 47, W - 440);
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `800 27px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
+          if (leftMeta) ctx.fillText(leftMeta, 58, H - 47, W - 440);
 
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 58, H - 47, 360);
-        }
-        ctx.restore();
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 58, H - 47, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 58, y: 40, maxWidth: 200, maxHeight: 68, align: 'left', surfaceIsDark: true });
@@ -3258,39 +4020,45 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, pBox.x + 24, pBox.y + 24, 46, palette.badgeBg, palette.badgeText, 23, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, pBox.x + 24, pBox.y + 24, 46, palette.badgeBg, palette.badgeText, 23, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, pBox.y + pBox.height + 6, 76 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, fy + fh - 122, fw - 120);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#64748b';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, fy + fh - 74, fw - 120);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, fy + fh - 122, fw - 120);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#64748b';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, fy + fh - 74, fw - 120);
+          }
+          ctx.restore();
+        });
       }
 
       const spFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && spFooter) {
-        ctx.save();
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(spFooter, W / 2, H - 54, W - 120);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(spFooter, W / 2, H - 54, W - 120);
+          ctx.restore();
+        });
       }
 
       return done({ x: fx + 12, y: 26, maxWidth: 180, maxHeight: 68, align: 'left', surfaceIsDark: true });
@@ -3346,28 +4114,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 48, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 48, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, cy + 160, 74 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.borderColor;
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, cy + ch - 175, cw - 120);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, cy + ch - 125, cw - 120);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.borderColor;
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, cy + ch - 175, cw - 120);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, cy + ch - 125, cw - 120);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -3376,13 +4148,15 @@ function drawTemplateFrame(
 
       const agFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && agFooter) {
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(agFooter, W / 2, H - 56, W - 120);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(agFooter, W / 2, H - 56, W - 120);
+          ctx.restore();
+        });
       }
 
       return done({ x: 74, y: 42, maxWidth: 165, maxHeight: 68, align: 'left', surfaceIsDark: true });
@@ -3432,46 +4206,52 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 78, 128, 48, palette.badgeBg, palette.badgeText, 10, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 78, 128, 48, palette.badgeBg, palette.badgeText, 10, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 118, 232, 68 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.fillStyle = palette.accent;
-        ctx.fillRect(78, 790, 84, 6);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, 78, 814, 460);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#475569';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, 78, 864, 460);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          ctx.fillRect(78, 790, 84, 6);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, 78, 814, 460);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#475569';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, 78, 864, 460);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 96, W, 96);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 78, H - 48, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 78, H - 48, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 78, H - 48, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 78, H - 48, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 78, y: 38, maxWidth: 180, maxHeight: 64, align: 'left', surfaceIsDark: false });
@@ -3537,42 +4317,48 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 106, 50, palette.badgeBg, palette.badgeText, 25, 'center', 24);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 106, 50, palette.badgeBg, palette.badgeText, 25, 'center', 24);
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.strokeStyle = `${palette.borderColor}55`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(W * 0.25, H - 275);
-        ctx.lineTo(W * 0.75, H - 275);
-        ctx.stroke();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.strokeStyle = `${palette.borderColor}55`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(W * 0.25, H - 275);
+          ctx.lineTo(W * 0.75, H - 275);
+          ctx.stroke();
 
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.borderColor;
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, H - 252, W - 220);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#a7f3d0';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, H - 202, W - 220);
-        }
-        ctx.restore();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.borderColor;
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 252, W - 220);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#a7f3d0';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, H - 202, W - 220);
+          }
+          ctx.restore();
+        });
       }
 
       const eigFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && eigFooter) {
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(eigFooter, W / 2, H - 102, W - 180);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(eigFooter, W / 2, H - 102, W - 180);
+          ctx.restore();
+        });
       }
 
       return done({ x: W / 2 - 90, y: 745, maxWidth: 180, maxHeight: 54, align: 'center', surfaceIsDark: true });
@@ -3621,44 +4407,50 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 575, 195, 50, palette.badgeBg, palette.badgeText, 25, 'left', 24);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 575, 195, 50, palette.badgeBg, palette.badgeText, 25, 'left', 24);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 610, 295, 68 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, pBox.x + pBox.width / 2, pBox.y + pBox.height + 34, pBox.width + 40);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, pBox.x + pBox.width / 2, pBox.y + pBox.height + 82, pBox.width + 40);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, pBox.x + pBox.width / 2, pBox.y + pBox.height + 34, pBox.width + 40);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, pBox.x + pBox.width / 2, pBox.y + pBox.height + 82, pBox.width + 40);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(34, H - 110, W - 68, 76);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 74, H - 72, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 74, H - 72, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 74, H - 72, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 74, H - 72, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 245, y: 66, maxWidth: 185, maxHeight: 68, align: 'right', surfaceIsDark: true });
@@ -3693,7 +4485,9 @@ function drawTemplateFrame(
       ctx.fillRect(0, box.y + box.height - 220, W, H - (box.y + box.height - 220));
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, W / 2, box.y + box.height - 40, 48, palette.badgeBg, palette.badgeText, 8, 'center', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2, box.y + box.height - 40, 48, palette.badgeBg, palette.badgeText, 8, 'center', 24);
+        });
       }
 
       if (!hideFooter) {
@@ -3701,18 +4495,20 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 84, W, 84);
         ctx.fillStyle = palette.accent;
         ctx.fillRect(68, H - 84, W - 136, 2);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `600 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const leftTxt = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  |  ');
-        if (leftTxt) ctx.fillText(leftTxt, 68, H - 40, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 68, H - 40, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `600 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const leftTxt = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  |  ');
+          if (leftTxt) ctx.fillText(leftTxt, 68, H - 40, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 68, H - 40, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 68, y: 74, maxWidth: 165, maxHeight: 62, align: 'left', surfaceIsDark: true });
@@ -3728,20 +4524,22 @@ function drawTemplateFrame(
       ctx.fillRect(0, 116, W, 5);
 
       if (!hideDateBadge && categoryLabel) {
-        ctx.save();
-        ctx.font = `800 24px ${font.family}`;
-        const pillW = Math.min(540, Math.max(210, ctx.measureText(categoryLabel).width + 82));
-        ctx.fillStyle = palette.badgeBg;
-        drawRoundedRect(ctx, 56, 32, pillW, 52, 10);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(84, 58, 9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(categoryLabel, 106, 59, pillW - 64);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.font = `800 24px ${font.family}`;
+          const pillW = Math.min(540, Math.max(210, ctx.measureText(categoryLabel).width + 82));
+          ctx.fillStyle = palette.badgeBg;
+          drawRoundedRect(ctx, 56, 32, pillW, 52, 10);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(84, 58, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(categoryLabel, 106, 59, pillW - 64);
+          ctx.restore();
+        });
       }
 
       const box = template.photoBox;
@@ -3756,18 +4554,20 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 88, W, 88);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
-        if (leftMeta) ctx.fillText(leftMeta, 56, H - 44, W - 440);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 56, H - 44, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
+          if (leftMeta) ctx.fillText(leftMeta, 56, H - 44, W - 440);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 56, H - 44, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 220, y: 26, maxWidth: 170, maxHeight: 66, align: 'right', surfaceIsDark: true });
@@ -3817,28 +4617,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 102, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 102, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, 916, 74 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#0f172a';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, H - 210, W - 220);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#64748b';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, H - 162, W - 220);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#0f172a';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 210, W - 220);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#64748b';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, H - 162, W - 220);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -3847,13 +4651,15 @@ function drawTemplateFrame(
 
       const cpFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && cpFooter) {
-        ctx.save();
-        ctx.fillStyle = '#475569';
-        ctx.font = `700 22px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cpFooter, W / 2, H - 42, W - 120);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#475569';
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cpFooter, W / 2, H - 42, W - 120);
+          ctx.restore();
+        });
       }
 
       return done({ x: 64, y: 36, maxWidth: 165, maxHeight: 62, align: 'left', surfaceIsDark: false });
@@ -3905,28 +4711,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 575, 165, 48, palette.badgeBg, palette.badgeText, 12, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 575, 165, 48, palette.badgeBg, palette.badgeText, 12, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 615, 275, 70 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.badgeBg;
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, 575, 845, 550);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, 575, 895, 550);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.badgeBg;
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, 575, 845, 550);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, 575, 895, 550);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -3934,17 +4744,19 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 88, W, 88);
         ctx.fillStyle = palette.accent;
         ctx.fillRect(0, H - 88, W, 3);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 64, H - 44, W - 440);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 64, H - 44, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 64, H - 44, W - 440);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 64, H - 44, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 235, y: 42, maxWidth: 175, maxHeight: 66, align: 'right', surfaceIsDark: true });
@@ -3990,7 +4802,9 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, W / 2, 92, 54, palette.badgeBg, palette.badgeText, 12, 'center', 26);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2, 92, 54, palette.badgeBg, palette.badgeText, 12, 'center', 26);
+        });
       }
 
       ctx.fillStyle = palette.accent;
@@ -3999,18 +4813,20 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(28, H - 102, W - 56, 74);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `800 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const leftTxt = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
-        if (leftTxt) ctx.fillText(leftTxt, 68, H - 65, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 68, H - 65, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `800 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const leftTxt = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
+          if (leftTxt) ctx.fillText(leftTxt, 68, H - 65, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 68, H - 65, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 56, y: 48, maxWidth: 185, maxHeight: 66, align: 'left', surfaceIsDark: true });
@@ -4038,25 +4854,29 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 480, 130, 46, palette.badgeBg, palette.badgeText, 8, 'left', 21);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 480, 130, 46, palette.badgeBg, palette.badgeText, 8, 'left', 21);
+        });
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#18181b';
-        ctx.font = `800 42px ${font.family}`;
-        ctx.fillText(qs.authorName, 480, 215, 600);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#71717a';
-          ctx.font = `500 26px ${font.family}`;
-          ctx.fillText(subLine, 480, 275, 600);
-        }
-        ctx.fillStyle = palette.accent;
-        ctx.fillRect(480, 336, 96, 6);
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#18181b';
+          ctx.font = `800 42px ${font.family}`;
+          ctx.fillText(qs.authorName, 480, 215, 600);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#71717a';
+            ctx.font = `500 26px ${font.family}`;
+            ctx.fillText(subLine, 480, 275, 600);
+          }
+          ctx.fillStyle = palette.accent;
+          ctx.fillRect(480, 336, 96, 6);
+          ctx.restore();
+        });
       }
 
       ctx.strokeStyle = `${palette.borderColor}`;
@@ -4073,18 +4893,20 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(42, H - 118, W - 84, 76);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `600 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const msLeft = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
-        if (msLeft) ctx.fillText(msLeft, 86, H - 80, W - 480);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 86, H - 80, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `600 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const msLeft = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
+          if (msLeft) ctx.fillText(msLeft, 86, H - 80, W - 480);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 86, H - 80, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 245, y: 74, maxWidth: 170, maxHeight: 66, align: 'right', surfaceIsDark: false });
@@ -4099,19 +4921,21 @@ function drawTemplateFrame(
       ctx.fillStyle = '#d1d5db';
       ctx.fillRect(64, 152, W - 128, 3);
 
-      if (!hideDateBadge) {
-        if (categoryLabel) {
-          drawPillBadge(ctx, categoryLabel, 64, 74, 48, palette.badgeBg, palette.badgeText, 8, 'left', 24);
-        }
-        if (trimmedDate) {
-          ctx.save();
-          ctx.fillStyle = '#4b5563';
-          ctx.font = `600 24px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedDate, W - 64, 98);
-          ctx.restore();
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            drawPillBadge(ctx, categoryLabel, 64, 74, 48, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+          }
+          if (trimmedDate) {
+            ctx.save();
+            ctx.fillStyle = '#4b5563';
+            ctx.font = `600 24px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedDate, W - 64, 98);
+            ctx.restore();
+          }
+        });
       }
 
       const box = template.photoBox;
@@ -4137,17 +4961,19 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 96, W, 96);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 64, H - 48, W - 440);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 64, H - 48, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 64, H - 48, W - 440);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 64, H - 48, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W / 2 - 90, y: 54, maxWidth: 180, maxHeight: 68, align: 'center', surfaceIsDark: false });
@@ -4209,8 +5035,10 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 74, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 74, 46, palette.badgeBg, palette.badgeText, 23, 'center', 22);
+        });
       }
 
       ctx.save();
@@ -4226,20 +5054,22 @@ function drawTemplateFrame(
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, 855, 68 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.accent;
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, 1215, W - 260);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, 1265, W - 260);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, 1215, W - 260);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, 1265, W - 260);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -4248,13 +5078,15 @@ function drawTemplateFrame(
 
       const tnFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && tnFooter) {
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(tnFooter, W / 2, H - 62, W - 160);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tnFooter, W / 2, H - 62, W - 160);
+          ctx.restore();
+        });
       }
 
       return done({ x: 84, y: 66, maxWidth: 165, maxHeight: 64, align: 'left', surfaceIsDark: true });
@@ -4307,51 +5139,57 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 86, 48, palette.badgeBg, palette.badgeText, 24, 'center', 23);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 86, 48, palette.badgeBg, palette.badgeText, 24, 'center', 23);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, pBox.y + pBox.height + 54, 70 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.strokeStyle = `${palette.borderColor}55`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(W * 0.24, H - 256);
-        ctx.lineTo(W * 0.76, H - 256);
-        ctx.stroke();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.strokeStyle = `${palette.borderColor}55`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(W * 0.24, H - 256);
+          ctx.lineTo(W * 0.76, H - 256);
+          ctx.stroke();
 
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.borderColor;
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, H - 234, W - 220);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#a7f3d0';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, H - 184, W - 220);
-        }
-        ctx.restore();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.borderColor;
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 234, W - 220);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#a7f3d0';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, H - 184, W - 220);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(36, H - 112, W - 72, 76);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 74, W - 480);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 84, H - 74, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 74, W - 480);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 84, H - 74, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 84, y: 74, maxWidth: 160, maxHeight: 60, align: 'left', surfaceIsDark: true });
@@ -4391,28 +5229,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 92, 46, palette.badgeBg, palette.badgeText, 8, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 92, 46, palette.badgeBg, palette.badgeText, 8, 'center', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, pBox.y + pBox.height + 58, 72 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.borderColor;
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, H - 238, W - 260);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#d4d4d8';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, H - 188, W - 260);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.borderColor;
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 238, W - 260);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#d4d4d8';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, H - 188, W - 260);
+          }
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -4420,17 +5262,19 @@ function drawTemplateFrame(
         ctx.fillRect(104, H - 104, W - 208, 104);
         ctx.fillStyle = `${palette.accent}77`;
         ctx.fillRect(104, H - 104, W - 208, 3);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 144, H - 52, W - 560);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 144, H - 52, 340);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 144, H - 52, W - 560);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 144, H - 52, 340);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 140, y: 74, maxWidth: 165, maxHeight: 64, align: 'left', surfaceIsDark: true });
@@ -4481,28 +5325,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 575, 195, 48, palette.badgeBg, palette.badgeText, 24, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 575, 195, 48, palette.badgeBg, palette.badgeText, 24, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 615, 295, 68 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#14532d';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, pBox.x + pBox.width / 2, pBox.y + pBox.height + 36, pBox.width + 40);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#4d7c0f';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, pBox.x + pBox.width / 2, pBox.y + pBox.height + 84, pBox.width + 40);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#14532d';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, pBox.x + pBox.width / 2, pBox.y + pBox.height + 36, pBox.width + 40);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#4d7c0f';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, pBox.x + pBox.width / 2, pBox.y + pBox.height + 84, pBox.width + 40);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -4512,17 +5360,19 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 94, W, 94);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 72, H - 47, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 72, H - 47, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 72, H - 47, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 72, H - 47, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 245, y: 66, maxWidth: 175, maxHeight: 64, align: 'right', surfaceIsDark: false });
@@ -4549,17 +5399,19 @@ function drawTemplateFrame(
       ctx.fillRect(68, 162, W - 136, 5);
       ctx.fillRect(68, 173, W - 136, 2);
 
-      if (!hideDateBadge) {
-        ctx.fillStyle = '#44403c';
-        ctx.font = `700 22px ${font.family}`;
-        if (categoryLabel) {
-          ctx.textAlign = 'left';
-          ctx.fillText(categoryLabel, 68, 206, 480);
-        }
-        if (trimmedDate) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedDate, W - 68, 206, 480);
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          ctx.fillStyle = '#44403c';
+          ctx.font = `700 22px ${font.family}`;
+          if (categoryLabel) {
+            ctx.textAlign = 'left';
+            ctx.fillText(categoryLabel, 68, 206, 480);
+          }
+          if (trimmedDate) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedDate, W - 68, 206, 480);
+          }
+        });
       }
       ctx.fillStyle = '#1c1917';
       ctx.fillRect(68, 234, W - 136, 3);
@@ -4576,7 +5428,9 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 84, 290, 48, palette.badgeBg, palette.badgeText, 4, 'left', 23);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 84, 290, 48, palette.badgeBg, palette.badgeText, 4, 'left', 23);
+        });
       }
 
       ctx.fillStyle = '#a8a29e';
@@ -4588,17 +5442,19 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(36, H - 122, W - 72, 86);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 78, H - 79, W - 480);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 78, H - 79, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 78, H - 79, W - 480);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 78, H - 79, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: 68, y: 74, maxWidth: 140, maxHeight: 68, align: 'left', surfaceIsDark: false });
@@ -4641,30 +5497,34 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, W / 2, 82, 46, palette.badgeBg, palette.badgeText, 4, 'center', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, W / 2, 82, 46, palette.badgeBg, palette.badgeText, 4, 'center', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, pBox.y + pBox.height + 54, 72 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.fillStyle = palette.accent;
-        ctx.fillRect(W / 2 - 64, H - 256, 128, 4);
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || palette.borderColor;
-        ctx.font = `800 38px ${font.family}`;
-        ctx.fillText(qs.authorName, W / 2, H - 234, W - 220);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#a1a1aa';
-          ctx.font = `500 24px ${font.family}`;
-          ctx.fillText(subLine, W / 2, H - 184, W - 220);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          ctx.fillRect(W / 2 - 64, H - 256, 128, 4);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || palette.borderColor;
+          ctx.font = `800 38px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 234, W - 220);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#a1a1aa';
+            ctx.font = `500 24px ${font.family}`;
+            ctx.fillText(subLine, W / 2, H - 184, W - 220);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -4673,13 +5533,15 @@ function drawTemplateFrame(
 
       const mglFooter = [trimmedCta, trimmedUrl].filter(Boolean).join('  •  ');
       if (!hideFooter && mglFooter) {
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(mglFooter, W / 2, H - 56, W - 180);
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(mglFooter, W / 2, H - 56, W - 180);
+          ctx.restore();
+        });
       }
 
       return done({ x: 84, y: 74, maxWidth: 165, maxHeight: 64, align: 'left', surfaceIsDark: true });
@@ -4722,7 +5584,9 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 575, 195, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 575, 195, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        });
       }
 
       ctx.fillStyle = palette.accent;
@@ -4731,18 +5595,20 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 102, W, 102);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `800 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
-        if (leftMeta) ctx.fillText(leftMeta, 64, H - 51, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 64, H - 51, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `800 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const leftMeta = [trimmedCta, hideDateBadge ? '' : trimmedDate].filter(Boolean).join('  •  ');
+          if (leftMeta) ctx.fillText(leftMeta, 64, H - 51, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 64, H - 51, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 245, y: 54, maxWidth: 185, maxHeight: 68, align: 'right', surfaceIsDark: true });
@@ -4786,28 +5652,32 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && (categoryLabel || trimmedDate)) {
-        const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
-        drawPillBadge(ctx, topMeta, 555, 224, 46, palette.badgeBg, palette.badgeText, 23, 'left', 22);
+        runDateGroup(() => {
+          const topMeta = [categoryLabel, trimmedDate].filter(Boolean).join('  •  ');
+          drawPillBadge(ctx, topMeta, 555, 224, 46, palette.badgeBg, palette.badgeText, 23, 'left', 22);
+        });
       }
 
       if (showQuotes) {
         drawQuoteMark(ctx, qs.quoteMarkStyle, 595, 315, 68 * quoteScale, qs.quoteMarkColor);
       }
 
-      if (qs.authorName || qs.authorTitle || trimmedSource) {
-        ctx.save();
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = qs.authorNameColor || '#ffffff';
-        ctx.font = `800 36px ${font.family}`;
-        ctx.fillText(qs.authorName, 74, 790, 360);
-        const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
-        if (subLine) {
-          ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
-          ctx.font = `500 23px ${font.family}`;
-          ctx.fillText(subLine, 74, 840, 360);
-        }
-        ctx.restore();
+      if (!hideAuthor && (qs.authorName || qs.authorTitle || trimmedSource)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 36px ${font.family}`;
+          ctx.fillText(qs.authorName, 74, 790, 360);
+          const subLine = [qs.authorTitle, trimmedSource].filter(Boolean).join(' · ');
+          if (subLine) {
+            ctx.fillStyle = qs.authorTitleColor || '#cbd5e1';
+            ctx.font = `500 23px ${font.family}`;
+            ctx.fillText(subLine, 74, 840, 360);
+          }
+          ctx.restore();
+        });
       }
 
       if (qs.showSocialIcons) {
@@ -4817,17 +5687,19 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 94, W, 94);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 74, H - 47, W - 460);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 74, H - 47, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 74, H - 47, W - 460);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 74, H - 47, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 245, y: 54, maxWidth: 175, maxHeight: 66, align: 'right', surfaceIsDark: true });
@@ -4882,32 +5754,34 @@ function drawTemplateFrame(
       ctx.stroke();
       ctx.restore();
 
-      if (!hideDateBadge) {
-        if (categoryLabel) {
-          ctx.save();
-          ctx.font = `800 24px ${font.family}`;
-          const pillW = Math.min(480, Math.max(200, ctx.measureText(categoryLabel).width + 82));
-          ctx.fillStyle = palette.badgeBg;
-          drawRoundedRect(ctx, 76, 56, pillW, 50, 10);
-          ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(104, 81, 8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(categoryLabel, 126, 82, pillW - 60);
-          ctx.restore();
-        }
-        if (trimmedDate) {
-          ctx.save();
-          ctx.fillStyle = '#cbd5e1';
-          ctx.font = `600 23px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedDate, W - 76, 81, 340);
-          ctx.restore();
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            ctx.save();
+            ctx.font = `800 24px ${font.family}`;
+            const pillW = Math.min(480, Math.max(200, ctx.measureText(categoryLabel).width + 82));
+            ctx.fillStyle = palette.badgeBg;
+            drawRoundedRect(ctx, 76, 56, pillW, 50, 10);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(104, 81, 8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(categoryLabel, 126, 82, pillW - 60);
+            ctx.restore();
+          }
+          if (trimmedDate) {
+            ctx.save();
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = `600 23px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedDate, W - 76, 81, 340);
+            ctx.restore();
+          }
+        });
       }
 
       // Chyron accent bar above headline
@@ -4917,17 +5791,19 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 96, W, 96);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `800 26px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 76, H - 48, W - 470);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 76, H - 48, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `800 26px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 76, H - 48, W - 470);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 76, H - 48, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W / 2 - 80, y: 46, maxWidth: 160, maxHeight: 68, align: 'center', surfaceIsDark: true });
@@ -4946,7 +5822,9 @@ function drawTemplateFrame(
       ctx.fillRect(0, 0, W, 14);
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 84, 58, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 84, 58, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        });
       }
 
       const box = template.photoBox;
@@ -4968,13 +5846,15 @@ function drawTemplateFrame(
       ctx.fillRect(84, box.y + box.height + 36, 96, 8);
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = '#475569';
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, W - 84, box.y + box.height + 40, 460);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#475569';
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, W - 84, box.y + box.height + 40, 460);
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -4982,17 +5862,19 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 94, W, 94);
         ctx.fillStyle = palette.accent;
         ctx.fillRect(0, H - 94, W, 4);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 47, W - 470);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 84, H - 47, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 47, W - 470);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 84, H - 47, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 260, y: 46, maxWidth: 176, maxHeight: 72, align: 'right', surfaceIsDark: true });
@@ -5012,7 +5894,9 @@ function drawTemplateFrame(
       ctx.restore();
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 96, 48, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 96, 48, 50, palette.badgeBg, palette.badgeText, 8, 'left', 24);
+        });
       }
 
       const box = template.photoBox;
@@ -5033,13 +5917,15 @@ function drawTemplateFrame(
       ctx.fillRect(226, box.y + box.height + 30, W - 322, 2);
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = '#bae6fd';
-        ctx.font = `700 23px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, W - 96, box.y + box.height + 56, 440);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#bae6fd';
+          ctx.font = `700 23px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, W - 96, box.y + box.height + 56, 440);
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
@@ -5047,17 +5933,19 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 90, W, 90);
         ctx.fillStyle = palette.accent;
         ctx.fillRect(0, H - 90, W, 4);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 96, H - 45, W - 480);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 96, H - 45, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 96, H - 45, W - 480);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 96, H - 45, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 266, y: 40, maxWidth: 170, maxHeight: 68, align: 'right', surfaceIsDark: true });
@@ -5072,13 +5960,15 @@ function drawTemplateFrame(
       ctx.fillRect(0, 0, W, 310);
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = '#ccfbf1';
-        ctx.font = `700 24px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, 84, 78, 440);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#ccfbf1';
+          ctx.font = `700 24px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, 84, 78, 440);
+          ctx.restore();
+        });
       }
 
       const box = template.photoBox;
@@ -5093,7 +5983,9 @@ function drawTemplateFrame(
       }
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, W / 2, box.y + box.height - 25, 50, palette.badgeBg, palette.badgeText, 25, 'center', 24);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2, box.y + box.height - 25, 50, palette.badgeBg, palette.badgeText, 25, 'center', 24);
+        });
       }
 
       if (!hideFooter) {
@@ -5101,17 +5993,19 @@ function drawTemplateFrame(
         ctx.fillRect(0, H - 94, W, 94);
         ctx.fillStyle = palette.accent;
         ctx.fillRect(0, H - 94, W, 5);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 47, W - 470);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 84, H - 47, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 47, W - 470);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 84, H - 47, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 260, y: 42, maxWidth: 176, maxHeight: 70, align: 'right', surfaceIsDark: true });
@@ -5129,7 +6023,9 @@ function drawTemplateFrame(
       ctx.strokeRect(26, 26, W - 52, H - 52);
 
       if (!hideDateBadge && categoryLabel) {
-        drawPillBadge(ctx, categoryLabel, 96, 48, 50, palette.badgeBg, palette.badgeText, 8, 'left', 25);
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, 96, 48, 50, palette.badgeBg, palette.badgeText, 8, 'left', 25);
+        });
       }
 
       const box = template.photoBox;
@@ -5147,29 +6043,33 @@ function drawTemplateFrame(
       ctx.fillRect(96, box.y + box.height + 26, 110, 6);
 
       if (!hideDateBadge && trimmedDate) {
-        ctx.save();
-        ctx.fillStyle = '#fde047';
-        ctx.font = `700 23px ${font.family}`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(trimmedDate, W - 96, box.y + box.height + 30, 440);
-        ctx.restore();
+        runDateGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#fde047';
+          ctx.font = `700 23px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedDate, W - 96, box.y + box.height + 30, 440);
+          ctx.restore();
+        });
       }
 
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(0, H - 88, W, 88);
-        ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `800 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 96, H - 44, W - 480);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 96, H - 44, 360);
-        }
-        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `800 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 96, H - 44, W - 480);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 96, H - 44, 360);
+          }
+          ctx.restore();
+        });
       }
 
       return done({ x: W - 266, y: 40, maxWidth: 170, maxHeight: 68, align: 'right', surfaceIsDark: true });
@@ -5186,19 +6086,21 @@ function drawTemplateFrame(
       ctx.lineWidth = 3;
       ctx.strokeRect(30, 30, W - 60, H - 60);
 
-      if (!hideDateBadge) {
-        if (categoryLabel) {
-          drawPillBadge(ctx, categoryLabel, 84, 60, 48, palette.badgeBg, palette.badgeText, 8, 'left', 23);
-        }
-        if (trimmedDate) {
-          ctx.save();
-          ctx.fillStyle = '#064e3b';
-          ctx.font = `700 23px ${font.family}`;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(trimmedDate, W - 84, 84, 340);
-          ctx.restore();
-        }
+      if (!hideDateBadge && (categoryLabel || trimmedDate)) {
+        runDateGroup(() => {
+          if (categoryLabel) {
+            drawPillBadge(ctx, categoryLabel, 84, 60, 48, palette.badgeBg, palette.badgeText, 8, 'left', 23);
+          }
+          if (trimmedDate) {
+            ctx.save();
+            ctx.fillStyle = '#064e3b';
+            ctx.font = `700 23px ${font.family}`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(trimmedDate, W - 84, 84, 340);
+            ctx.restore();
+          }
+        });
       }
 
       const box = template.photoBox;
@@ -5218,20 +6120,1010 @@ function drawTemplateFrame(
       if (!hideFooter) {
         ctx.fillStyle = palette.footerBg;
         ctx.fillRect(30, H - 116, W - 60, 86);
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText;
+          ctx.font = `700 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 73, W - 490);
+          if (trimmedUrl) {
+            ctx.textAlign = 'right';
+            ctx.fillText(trimmedUrl, W - 84, H - 73, 360);
+          }
+          ctx.restore();
+        });
+      }
+
+      return done({ x: W / 2 - 90, y: 50, maxWidth: 180, maxHeight: 68, align: 'center', surfaceIsDark: false });
+    }
+
+    case 'tiktok-chalkboard-quote': {
+      const vKey = template.variantKey;
+      const topChalkH = vKey === 'abbu' ? Math.round(H * 0.068) : 0;
+      const splitY = vKey === 'physics' ? Math.round(H * 0.405) : Math.round(H * 0.448);
+      const footerH = !hideFooter || !hideAuthor ? 86 : 0;
+
+      // Top dark chalk sliver for abbu variant
+      if (topChalkH > 0) {
+        ctx.fillStyle = '#07080b';
+        ctx.fillRect(0, 0, W, topChalkH);
         ctx.save();
-        ctx.fillStyle = palette.footerText;
-        ctx.font = `700 25px ${font.family}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (trimmedCta) ctx.fillText(trimmedCta, 84, H - 73, W - 490);
-        if (trimmedUrl) {
-          ctx.textAlign = 'right';
-          ctx.fillText(trimmedUrl, W - 84, H - 73, 360);
+        ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.lineWidth = 2.4;
+        // Beaker left
+        ctx.beginPath();
+        ctx.moveTo(W * 0.03, 18);
+        ctx.lineTo(W * 0.11, 18);
+        ctx.lineTo(W * 0.09, topChalkH - 12);
+        ctx.quadraticCurveTo(W * 0.07, topChalkH - 4, W * 0.05, topChalkH - 12);
+        ctx.closePath();
+        ctx.stroke();
+        // Top formula chalk doodles
+        ctx.font = `italic 600 ${Math.round(W * 0.028)}px Georgia, serif`;
+        ctx.fillText('H - C - H', W * 0.16, topChalkH * 0.45);
+        ctx.fillText('F = 1 / r · mon⁻² t', W * 0.35, topChalkH * 0.52);
+        ctx.strokeStyle = '#ea580c';
+        ctx.strokeRect(W * 0.65, 22, W * 0.065, topChalkH - 30);
+        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+        for (let b = 0; b < 4; b++) {
+          ctx.beginPath();
+          ctx.moveTo(W * 0.87, 18 + b * 16);
+          ctx.lineTo(W * 0.97, 18 + b * 16);
+          ctx.stroke();
         }
         ctx.restore();
       }
 
-      return done({ x: W / 2 - 90, y: 50, maxWidth: 180, maxHeight: 68, align: 'center', surfaceIsDark: false });
+      // Upper headline panel (white or user gradient override)
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, topChalkH, W, splitY - topChalkH, bgGradient)
+        : qs.cardSurfaceColor || '#ffffff';
+      ctx.fillRect(0, topChalkH, W, splitY - topChalkH);
+
+      // Decorative vectors in header zone
+      if (qs.showDecorShapes) {
+        const accentRed = palette.accent === '#ffffff' ? '#ef4444' : palette.accent || '#ef4444';
+        if (vKey === 'meyeder-baba' || vKey === 'sompod' || vKey === 'chalk-social') {
+          ctx.save();
+          ctx.fillStyle = accentRed;
+          const burstAngles = [-0.42, 0.04, 0.48];
+          for (const ang of burstAngles) {
+            // Left bursts
+            ctx.save();
+            ctx.translate(W * 0.088, topChalkH + 86);
+            ctx.rotate(ang);
+            drawRoundedRect(ctx, -58, -9, 44, 15, 7);
+            ctx.fill();
+            ctx.restore();
+            // Right bursts
+            ctx.save();
+            ctx.translate(W * 0.912, topChalkH + 86);
+            ctx.rotate(-ang);
+            drawRoundedRect(ctx, 14, -9, 44, 15, 7);
+            ctx.fill();
+            ctx.restore();
+          }
+          ctx.restore();
+
+          // Curved red underline divider above chalkboard
+          ctx.save();
+          ctx.strokeStyle = accentRed;
+          ctx.lineWidth = 7;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(W * 0.14, splitY - 6);
+          ctx.quadraticCurveTo(W * 0.5, splitY - 40, W * 0.86, splitY - 6);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (vKey === 'sompod') {
+          // Warning triangle badge at top center
+          const wx = W / 2;
+          const wy = topChalkH + 46;
+          ctx.save();
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(W * 0.24, wy + 8);
+          ctx.lineTo(wx - 48, wy + 8);
+          ctx.moveTo(wx + 48, wy + 8);
+          ctx.lineTo(W * 0.76, wy + 8);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#dc2626';
+          ctx.fillStyle = '#ffffff';
+          ctx.lineWidth = 6;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(wx, wy - 26);
+          ctx.lineTo(wx + 32, wy + 26);
+          ctx.lineTo(wx - 32, wy + 26);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#dc2626';
+          ctx.font = '900 32px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('!', wx, wy + 8);
+          ctx.restore();
+        }
+
+        if (vKey === 'meyeder-baba') {
+          // Top-right white dove + heart accents
+          ctx.save();
+          ctx.font = '74px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('🕊️', W - 82, topChalkH + 74);
+          ctx.font = '68px sans-serif';
+          ctx.fillText('❤️', W - 76, splitY - 62);
+          ctx.restore();
+        }
+      }
+
+      // Lower chalkboard science/math zone
+      drawChalkboardScienceBackdrop(
+        ctx,
+        0,
+        splitY,
+        W,
+        H - splitY - footerH,
+        vKey,
+        qs.sourceText || '',
+        palette.accent,
+        font.family,
+      );
+
+      // Sticker cutout portrait
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          stickerOutlineWidth: 11,
+          stickerOutlineColor: '#ffffff',
+          photoDeleted,
+        });
+      }
+
+      if (footerH > 0) {
+        drawTikTokSocialFooter(
+          ctx,
+          W,
+          H - footerH,
+          footerH,
+          qs.authorName || 'নিশাত আহমেদ',
+          [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ') || 'nsphotocards.vercel.app',
+          palette.footerBg || '#050608',
+          palette.footerText || '#ffffff',
+          font.family,
+          {
+            hideAuthor,
+            hideFooter,
+            runAuthor: runAuthorGroup,
+            runFooter: runFooterGroup,
+          },
+        );
+      }
+
+      return done({ x: W - 184, y: topChalkH + 20, maxWidth: 150, maxHeight: 54, align: 'right', surfaceIsDark: false });
+    }
+
+    case 'tiktok-torn-paper-sad': {
+      const vKey = template.variantKey;
+      const splitY = Math.round(H * (vKey === 'beige' ? 0.445 : 0.46));
+      const seed = vKey === 'beige' ? 29 : 17;
+
+      // Top dark backdrop & full-bleed upper photo
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, W, splitY + 90);
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          photoDeleted,
+        });
+      }
+
+      // White/cream torn fiber rim edge
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.42)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = -5;
+      drawTornPaperEdgePath(ctx, W, splitY - 8, H, seed);
+      ctx.fillStyle = vKey === 'beige' ? '#f8ebd2' : '#fde8c3';
+      ctx.fill();
+      ctx.restore();
+
+      // Main torn kraft / parchment paper
+      ctx.save();
+      drawTornPaperEdgePath(ctx, W, splitY, H, seed);
+      ctx.clip();
+
+      if (bgGradient?.enabled) {
+        ctx.fillStyle = createBackgroundGradientFill(ctx, 0, splitY - 40, W, H - splitY + 40, bgGradient);
+      } else {
+        const paperGrad = ctx.createRadialGradient(
+          W * 0.5,
+          splitY + (H - splitY) * 0.45,
+          60,
+          W * 0.5,
+          splitY + (H - splitY) * 0.45,
+          W * 0.72,
+        );
+        paperGrad.addColorStop(0, palette.bgPrimary);
+        paperGrad.addColorStop(1, palette.bgSecondary);
+        ctx.fillStyle = paperGrad;
+      }
+      ctx.fillRect(0, splitY - 50, W, H - splitY + 50);
+
+      // Subtle burnt kraft border vignette for kraft variant
+      if (vKey !== 'beige' && !bgGradient?.enabled) {
+        const vig = ctx.createRadialGradient(W * 0.5, splitY + (H - splitY) * 0.48, W * 0.25, W * 0.5, splitY + (H - splitY) * 0.5, W * 0.68);
+        vig.addColorStop(0, 'rgba(120, 53, 15, 0)');
+        vig.addColorStop(0.75, 'rgba(120, 53, 15, 0.18)');
+        vig.addColorStop(1, 'rgba(69, 26, 3, 0.52)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, splitY - 50, W, H - splitY + 50);
+      }
+
+      // Fine paper fiber grain specks
+      ctx.fillStyle = 'rgba(69, 26, 3, 0.08)';
+      for (let i = 0; i < 160; i++) {
+        const gx = ((i * 197 + 43) % 1000) * (W / 1000);
+        const gy = splitY + ((i * 263 + 17) % 1000) * ((H - splitY) / 1000);
+        ctx.fillRect(gx, gy, (i % 3) + 1.5, (i % 2) + 1.5);
+      }
+      ctx.restore();
+
+      // Bottom-left mini square framed photo + author signature
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+        const avX = 32;
+        const avY = H - 102;
+        const avS = 72;
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 4;
+        ctx.fillRect(avX, avY, avS, avS);
+        ctx.strokeRect(avX, avY, avS, avS);
+        if (photoImg && photoImg.naturalWidth > 0 && !photoDeleted) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(avX + 3, avY + 3, avS - 6, avS - 6);
+          ctx.clip();
+          ctx.filter = 'grayscale(100%) contrast(1.18)';
+          const sc = Math.max((avS - 6) / photoImg.naturalWidth, (avS - 6) / photoImg.naturalHeight);
+          const dw = photoImg.naturalWidth * sc;
+          const dh = photoImg.naturalHeight * sc;
+          ctx.drawImage(photoImg, avX + avS / 2 - dw / 2, avY + avS / 2 - dh / 2, dw, dh);
+          ctx.restore();
+        }
+        ctx.restore();
+
+        runAuthorGroup(() => {
+          ctx.save();
+          const sigX = avX + avS + 20;
+          const sigY = avY + 26;
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `900 32px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const authorTxt = qs.authorName || 'নিশাত আহমেদ';
+          ctx.fillText(authorTxt, sigX, sigY, 300);
+
+          const nameW = Math.min(260, ctx.measureText(authorTxt).width);
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.fillRect(sigX, sigY + 18, nameW + 58, 3);
+          ctx.font = '24px sans-serif';
+          ctx.fillText('✒️', sigX + nameW + 14, sigY - 2);
+
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || '#44403c';
+            ctx.font = `600 22px Georgia, serif`;
+            ctx.fillText(qs.authorTitle, sigX, sigY + 36, 360);
+          }
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedUrl || trimmedCta)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#1c1917';
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W - 36, H - 46, W * 0.44);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: W - 180, y: 26, maxWidth: 145, maxHeight: 54, align: 'right', surfaceIsDark: true });
+    }
+
+    case 'tiktok-soft-fade-sidebar': {
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H, bgGradient)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, W, H);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, 0, W, H);
+
+      const fadeCol = bgGradient?.enabled ? (bgGradient.colors?.[0] || palette.bgPrimary) : palette.bgPrimary;
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          featherLeft: true,
+          fadeColor: fadeCol,
+          photoDeleted,
+        });
+      }
+
+      // Soft ambient left mist vignette so right portrait blends seamlessly
+      ctx.save();
+      const mist = ctx.createLinearGradient(0, 0, W * 0.56, 0);
+      mist.addColorStop(0, fadeCol);
+      mist.addColorStop(0.55, `${fadeCol}d8`);
+      mist.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = mist;
+      ctx.fillRect(0, 0, W * 0.58, H);
+      ctx.restore();
+
+      // Top-left hanging crimson-bordered bookmark quote tab
+      if (showQuotes) {
+        const tabX = Math.round(W * 0.038);
+        const tabW = Math.round(W * 0.105);
+        const tabH = Math.round(H * 0.155);
+        ctx.save();
+        ctx.fillStyle = qs.cardSurfaceColor || '#ffffff';
+        ctx.strokeStyle = qs.quoteMarkColor || palette.accent;
+        ctx.lineWidth = 4;
+        drawRoundedRect(ctx, tabX, -4, tabW, tabH + 4, [0, 0, 18, 18]);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = qs.quoteMarkColor || palette.accent;
+        ctx.font = `900 ${Math.round(92 * quoteScale)}px Georgia, serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('”', tabX + tabW / 2, tabH * 0.68);
+        ctx.restore();
+      }
+
+      // Bottom-right feather quill + author signature
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+        ctx.save();
+        const sigFade = ctx.createLinearGradient(0, H - 195, 0, H);
+        sigFade.addColorStop(0, 'rgba(255,255,255,0)');
+        sigFade.addColorStop(0.55, `${fadeCol}dc`);
+        sigFade.addColorStop(1, fadeCol);
+        ctx.fillStyle = sigFade;
+        ctx.fillRect(W * 0.32, H - 195, W * 0.68, 195);
+        ctx.restore();
+
+        runAuthorGroup(() => {
+          const sx = W * 0.58;
+          const sy = H - 72;
+          ctx.save();
+          // Stylized quill feather icon
+          ctx.translate(sx - 38, sy + 2);
+          ctx.rotate(-0.45);
+          ctx.fillStyle = qs.quoteMarkColor || palette.accent;
+          ctx.beginPath();
+          ctx.moveTo(-26, 12);
+          ctx.quadraticCurveTo(0, -16, 30, -8);
+          ctx.quadraticCurveTo(8, 12, -26, 12);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-28, 13);
+          ctx.lineTo(26, -6);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.save();
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `800 30px ${font.family}`;
+          ctx.fillText(qs.authorName, sx, sy - 10, 390);
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || palette.accent;
+            ctx.font = `700 26px ${font.family}`;
+            ctx.fillText(qs.authorTitle, sx, sy + 22, 390);
+          }
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedUrl || trimmedCta)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = isDarkColor(fadeCol) ? '#e2e8f0' : palette.accent;
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W * 0.055, H - 54, W * 0.44);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: W - 184, y: 28, maxWidth: 150, maxHeight: 54, align: 'right', surfaceIsDark: isDarkColor(palette.bgPrimary) });
+    }
+
+    case 'tiktok-cream-arch-quote': {
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H, bgGradient)
+        : (() => {
+            const g = ctx.createRadialGradient(W * 0.5, H * 0.35, 80, W * 0.5, H * 0.5, W * 0.85);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, 0, W, H);
+
+      // Bottom-right olive/brown curved quarter-circle arc
+      if (qs.showDecorShapes) {
+        ctx.save();
+        ctx.fillStyle = palette.accent;
+        ctx.beginPath();
+        ctx.arc(W * 1.05, H * 1.04, W * 0.54, Math.PI * 0.96, Math.PI * 1.56);
+        ctx.lineTo(W * 1.05, H * 1.04);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Top-center hanging rounded-bottom pill tab with white quote mark
+      if (showQuotes) {
+        const pillW = 136;
+        const pillH = 112;
+        const pillX = (W - pillW) / 2;
+        ctx.save();
+        ctx.fillStyle = qs.quoteMarkColor || palette.accent;
+        drawRoundedRect(ctx, pillX, -6, pillW, pillH + 6, [0, 0, 26, 26]);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `900 ${Math.round(92 * quoteScale)}px Georgia, serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('”', W / 2, pillH * 0.64);
+        ctx.restore();
+      }
+
+      // Bottom-left portrait cutout
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          photoDeleted,
+        });
+      }
+
+      // Right-middle vertical accent bar + author signature
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+        runAuthorGroup(() => {
+          const barX = W * 0.915;
+          const barY = H * 0.535;
+          ctx.save();
+          ctx.fillStyle = palette.accent;
+          drawRoundedRect(ctx, barX, barY, 15, 108, 8);
+          ctx.fill();
+
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 32px ${font.family}`;
+          ctx.fillText(qs.authorName, barX - 20, barY + 34, 420);
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || palette.borderColor;
+            ctx.font = `700 28px ${font.family}`;
+            ctx.fillText(qs.authorTitle, barX - 20, barY + 74, 420);
+          }
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedUrl || trimmedCta)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = isDarkColor(palette.accent) ? '#ffffff' : '#111827';
+          ctx.font = `700 22px ${font.family}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W - 42, H - 44, W * 0.42);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 36, y: 30, maxWidth: 145, maxHeight: 54, align: 'left', surfaceIsDark: isDarkColor(palette.bgPrimary) });
+    }
+
+    case 'tiktok-crimson-fabric-bold': {
+      const topStripH = Math.round(H * 0.042);
+      const midBottom = Math.round(H * 0.478);
+
+      // Top crimson textured strip
+      drawCrimsonFabricTexture(ctx, 0, 0, W, topStripH, palette.bgPrimary, palette.bgSecondary);
+
+      // Clean white quote box (or gradient if customized)
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, topStripH, W, midBottom - topStripH, bgGradient)
+        : qs.cardSurfaceColor || '#ffffff';
+      ctx.fillRect(0, topStripH, W, midBottom - topStripH);
+
+      // Bottom crimson textured fabric
+      drawCrimsonFabricTexture(ctx, 0, midBottom, W, H - midBottom, palette.bgPrimary, palette.bgSecondary);
+
+      // Author handle on left side of crimson fabric
+      if (!hideAuthor && qs.authorName) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = qs.authorNameColor || 'rgba(255,255,255,0.94)';
+          ctx.font = `700 28px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(qs.authorName, W * 0.048, H * 0.585, 215);
+          ctx.restore();
+        });
+      }
+
+      // Sticker cutout portrait with white outline
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          stickerOutlineWidth: 12,
+          stickerOutlineColor: '#ffffff',
+          photoDeleted,
+        });
+      }
+
+      if (!hideFooter && (trimmedUrl || trimmedCta)) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 10, 12, 0.78)';
+        ctx.fillRect(0, H - 62, W, 62);
+        ctx.restore();
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 23px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W / 2, H - 31, W * 0.88);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 36, y: topStripH + 20, maxWidth: 150, maxHeight: 54, align: 'left', surfaceIsDark: false });
+    }
+
+    case 'tiktok-circle-aura-collage': {
+      const footerH = hideFooter ? 0 : 48;
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H - footerH, bgGradient)
+        : palette.bgPrimary || '#ffffff';
+      ctx.fillRect(0, 0, W, H - footerH);
+
+      if (qs.showDecorShapes) {
+        // Subtle warm accent mist bottom-left
+        ctx.save();
+        const mist = ctx.createRadialGradient(W * 0.24, H * 0.82, 20, W * 0.24, H * 0.82, W * 0.34);
+        mist.addColorStop(0, `${palette.accent}38`);
+        mist.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = mist;
+        ctx.fillRect(0, H * 0.5, W * 0.65, H * 0.5 - footerH);
+
+        // Top-right 3 red speed lines
+        ctx.fillStyle = palette.accent;
+        for (let i = 0; i < 3; i++) {
+          const lw = W * (0.18 - i * 0.042);
+          drawRoundedRect(ctx, W - lw - 24, H * (0.048 + i * 0.02), lw, 7, 4);
+          ctx.fill();
+        }
+
+        // Large vibrant circle aura behind portrait
+        const circleR = W * 0.3;
+        const circleCx = W * 0.76;
+        const circleCy = H * 0.54;
+        const cGrad = ctx.createRadialGradient(
+          circleCx - circleR * 0.2,
+          circleCy - circleR * 0.2,
+          20,
+          circleCx,
+          circleCy,
+          circleR,
+        );
+        cGrad.addColorStop(0, palette.accent);
+        cGrad.addColorStop(1, palette.borderColor || palette.accent);
+        ctx.fillStyle = cGrad;
+        ctx.beginPath();
+        ctx.arc(circleCx, circleCy, circleR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Portrait cutout overlapping the red circle
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          photoDeleted,
+        });
+      }
+
+      // Hand-drawn curved underline below left headline + author signature
+      if (qs.showDecorShapes) {
+        ctx.save();
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(W * 0.055, H * 0.648);
+        ctx.quadraticCurveTo(W * 0.24, H * 0.632, W * 0.445, H * 0.65);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (!hideAuthor && qs.authorName) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = qs.authorNameColor || '#111827';
+          ctx.font = `700 30px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(qs.authorName, W * 0.06, H * 0.72, 420);
+          ctx.restore();
+        });
+      }
+
+      if (footerH > 0) {
+        ctx.save();
+        ctx.fillStyle = palette.footerBg || '#eab308';
+        ctx.fillRect(0, H - footerH, W, footerH);
+        ctx.restore();
+
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText || '#111827';
+          ctx.font = `900 25px ${font.family}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(trimmedCta || 'টিকটক রিলস', 26, H - footerH / 2 + 1, W * 0.44);
+          ctx.textAlign = 'right';
+          ctx.fillText(trimmedUrl || 'nsphotocards.vercel.app', W - 26, H - footerH / 2 + 1, W * 0.48);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 38, y: 30, maxWidth: 150, maxHeight: 54, align: 'left', surfaceIsDark: false });
+    }
+
+    case 'tiktok-neon-dark-lyric': {
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H, bgGradient)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, W, H);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, 0, W, H);
+
+      if (qs.showDecorShapes) {
+        ctx.save();
+        const glow = ctx.createRadialGradient(W * 0.5, H * 0.28, 30, W * 0.5, H * 0.28, W * 0.46);
+        glow.addColorStop(0, `${palette.accent}44`);
+        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, H);
+
+        // Minimal audio equalizer bars bottom-center
+        const eqY = H - 154;
+        const eqHeights = [14, 28, 18, 36, 22, 32, 16, 26, 12];
+        ctx.fillStyle = palette.accent;
+        eqHeights.forEach((eh, idx) => {
+          const ex = W / 2 - (eqHeights.length * 14) / 2 + idx * 14;
+          drawRoundedRect(ctx, ex, eqY - eh / 2, 7, eh, 4);
+          ctx.fill();
+        });
+        ctx.restore();
+      }
+
+      if (!hideDateBadge && categoryLabel) {
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2 - 140, 44, 44, palette.badgeBg, palette.badgeText, 22, 'center', 21);
+        });
+      }
+
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'rounded',
+          radius: 34,
+          borderWidth: 6,
+          borderColor: palette.borderColor,
+          backdropColor: palette.bgPrimary,
+          backdropSecondary: palette.bgSecondary,
+          photoDeleted,
+        });
+      }
+
+      if (showQuotes) {
+        const qy = template.photoBox.y + template.photoBox.height + 52;
+        drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, qy, 58 * quoteScale, qs.quoteMarkColor || palette.accent, false);
+      }
+
+      if (!hideAuthor && qs.authorName) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `700 28px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(qs.authorName, W / 2, H - 102, W * 0.8);
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedCta || trimmedUrl)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.fillStyle = palette.footerText || '#cbd5e1';
+          ctx.font = `600 22px ${font.family}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W / 2, H - 56, W * 0.86);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 44, y: 38, maxWidth: 150, maxHeight: 54, align: 'left', surfaceIsDark: true });
+    }
+
+    case 'tiktok-gradient-glass-reel': {
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H, bgGradient)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, W, H);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, 0, W, H);
+
+      if (qs.showDecorShapes) {
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = palette.accent;
+        ctx.beginPath();
+        ctx.arc(W * 0.14, H * 0.2, W * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = palette.borderColor;
+        ctx.beginPath();
+        ctx.arc(W * 0.88, H * 0.82, W * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Frosted glass card
+      const cardX = 72;
+      const cardY = 295;
+      const cardW = W - 144;
+      const cardH = H - 395;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.34)';
+      ctx.shadowBlur = 32;
+      ctx.shadowOffsetY = 12;
+      ctx.fillStyle = qs.cardSurfaceColor || 'rgba(15, 23, 42, 0.56)';
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 42);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 3;
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 42);
+      ctx.stroke();
+      ctx.restore();
+
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'circle',
+          borderWidth: 8,
+          borderColor: palette.borderColor,
+          backdropColor: palette.bgPrimary,
+          backdropSecondary: palette.bgSecondary,
+          photoDeleted,
+        });
+      }
+
+      if (!hideDateBadge && categoryLabel) {
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2 - 145, 526, 44, palette.badgeBg, palette.badgeText, 22, 'center', 21);
+        });
+      }
+
+      if (!hideAuthor && (qs.authorName || qs.authorTitle)) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorNameColor || '#ffffff';
+          ctx.font = `800 30px ${font.family}`;
+          ctx.fillText(qs.authorName || 'নিশাত আহমেদ', W / 2, H - 220, cardW - 80);
+          if (qs.authorTitle) {
+            ctx.fillStyle = qs.authorTitleColor || palette.borderColor;
+            ctx.font = `600 24px ${font.family}`;
+            ctx.fillText(qs.authorTitle, W / 2, H - 180, cardW - 80);
+          }
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedCta || trimmedUrl)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `600 22px ${font.family}`;
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W / 2, H - 54, W * 0.86);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 46, y: 38, maxWidth: 150, maxHeight: 54, align: 'left', surfaceIsDark: isDarkColor(palette.bgPrimary) });
+    }
+
+    case 'tiktok-split-meme-duo': {
+      const topBandH = 72;
+      const splitY = Math.round(H * 0.45);
+      const footerH = !hideFooter || !hideAuthor ? 86 : 0;
+
+      // Upper header bar
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, topBandH, bgGradient)
+        : palette.bgPrimary;
+      ctx.fillRect(0, 0, W, topBandH);
+
+      if (!hideDateBadge && categoryLabel) {
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2 - 150, 14, 44, palette.badgeBg, palette.badgeText, 22, 'center', 22);
+        });
+      }
+
+      // Crisp middle quote panel
+      ctx.fillStyle = qs.cardSurfaceColor || '#ffffff';
+      ctx.fillRect(0, topBandH, W, splitY - topBandH);
+
+      // Lower rich gradient backdrop
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, splitY, W, H - splitY - footerH, bgGradient)
+        : (() => {
+            const g = ctx.createLinearGradient(0, splitY, W, H);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, splitY, W, H - splitY - footerH);
+
+      // Accent divider
+      ctx.fillStyle = palette.borderColor || palette.accent;
+      ctx.fillRect(0, splitY - 6, W, 6);
+
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'soft-blend',
+          stickerOutlineWidth: 10,
+          stickerOutlineColor: '#ffffff',
+          photoDeleted,
+        });
+      }
+
+      if (footerH > 0) {
+        drawTikTokSocialFooter(
+          ctx,
+          W,
+          H - footerH,
+          footerH,
+          qs.authorName || 'নিশাত আহমেদ',
+          [trimmedUrl, trimmedCta].filter(Boolean).join('  •  ') || 'nsphotocards.vercel.app',
+          palette.footerBg || '#111827',
+          palette.footerText || '#ffffff',
+          font.family,
+          {
+            hideAuthor,
+            hideFooter,
+            runAuthor: runAuthorGroup,
+            runFooter: runFooterGroup,
+          },
+        );
+      }
+
+      return done({ x: 34, y: 10, maxWidth: 140, maxHeight: 50, align: 'left', surfaceIsDark: true });
+    }
+
+    case 'tiktok-poetry-minimal-glow': {
+      ctx.fillStyle = bgGradient?.enabled
+        ? createBackgroundGradientFill(ctx, 0, 0, W, H, bgGradient)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, W, H);
+            g.addColorStop(0, palette.bgPrimary);
+            g.addColorStop(1, palette.bgSecondary);
+            return g;
+          })();
+      ctx.fillRect(0, 0, W, H);
+
+      // Aesthetic double inset hairline borders
+      ctx.save();
+      ctx.globalAlpha = 0.52;
+      ctx.strokeStyle = palette.borderColor || palette.accent;
+      ctx.lineWidth = 3;
+      drawRoundedRect(ctx, 32, 32, W - 64, H - 64, 28);
+      ctx.stroke();
+      ctx.lineWidth = 1.5;
+      drawRoundedRect(ctx, 44, 44, W - 88, H - 88, 22);
+      ctx.stroke();
+      ctx.restore();
+
+      if (!hideDateBadge && categoryLabel) {
+        runDateGroup(() => {
+          drawPillBadge(ctx, categoryLabel, W / 2 - 140, 74, 44, palette.badgeBg, palette.badgeText, 22, 'center', 21);
+        });
+      }
+
+      if (shouldDrawPhoto) {
+        drawQuotePhoto(template.photoBox, {
+          shape: 'arch',
+          borderWidth: 6,
+          borderColor: palette.borderColor,
+          backdropColor: palette.bgPrimary,
+          backdropSecondary: palette.bgSecondary,
+          photoDeleted,
+        });
+      }
+
+      if (showQuotes) {
+        drawQuoteMark(ctx, qs.quoteMarkStyle, W / 2, template.photoBox.y + template.photoBox.height + 46, 52 * quoteScale, qs.quoteMarkColor || palette.accent, false);
+      }
+
+      if ((!hideAuthor && qs.authorName) || (!hideFooter && (trimmedCta || trimmedUrl))) {
+        ctx.save();
+        ctx.strokeStyle = `${palette.accent}55`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(W * 0.34, H - 142);
+        ctx.lineTo(W * 0.66, H - 142);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (!hideAuthor && qs.authorName) {
+        runAuthorGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorNameColor || palette.accent;
+          ctx.font = `800 30px ${font.family}`;
+          ctx.fillText(qs.authorName, W / 2, H - 104, W * 0.72);
+          ctx.restore();
+        });
+      }
+
+      if (!hideFooter && (trimmedCta || trimmedUrl)) {
+        runFooterGroup(() => {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = qs.authorTitleColor || palette.accent;
+          ctx.font = `600 22px ${font.family}`;
+          ctx.fillText([trimmedCta, trimmedUrl].filter(Boolean).join('  •  '), W / 2, H - 66, W * 0.8);
+          ctx.restore();
+        });
+      }
+
+      return done({ x: 56, y: 52, maxWidth: 150, maxHeight: 54, align: 'left', surfaceIsDark: isDarkColor(palette.bgPrimary) });
     }
 
     default: {
@@ -5457,6 +7349,57 @@ function getTemplatePhotoFrameOptions(
         clipBounds: { x: 0, y: 0, width: template.canvasWidth, height: template.canvasHeight - 94 },
         photoDeleted,
       };
+    case 'tiktok-chalkboard-quote':
+    case 'tiktok-crimson-fabric-bold':
+    case 'tiktok-split-meme-duo':
+      return {
+        shape: 'soft-blend',
+        stickerOutlineWidth: 11,
+        stickerOutlineColor: '#ffffff',
+        photoDeleted,
+      };
+    case 'tiktok-soft-fade-sidebar':
+      return {
+        shape: 'soft-blend',
+        featherLeft: true,
+        fadeColor: palette.bgPrimary,
+        photoDeleted,
+      };
+    case 'tiktok-torn-paper-sad':
+    case 'tiktok-cream-arch-quote':
+    case 'tiktok-circle-aura-collage':
+      return {
+        shape: 'soft-blend',
+        photoDeleted,
+      };
+    case 'tiktok-neon-dark-lyric':
+      return {
+        shape: 'rounded',
+        radius: 34,
+        borderWidth: 6,
+        borderColor: palette.borderColor,
+        backdropColor: palette.bgPrimary,
+        backdropSecondary: palette.bgSecondary,
+        photoDeleted,
+      };
+    case 'tiktok-gradient-glass-reel':
+      return {
+        shape: 'circle',
+        borderWidth: 8,
+        borderColor: palette.borderColor,
+        backdropColor: palette.bgPrimary,
+        backdropSecondary: palette.bgSecondary,
+        photoDeleted,
+      };
+    case 'tiktok-poetry-minimal-glow':
+      return {
+        shape: 'arch',
+        borderWidth: 6,
+        borderColor: palette.borderColor,
+        backdropColor: palette.bgPrimary,
+        backdropSecondary: palette.bgSecondary,
+        photoDeleted,
+      };
     default:
       return {
         shape: 'soft-blend',
@@ -5595,6 +7538,7 @@ export interface RenderCardOptions {
   logoImg: HTMLImageElement | null;
   backgroundImg?: HTMLImageElement | null;
   backgroundColorOverride?: string;
+  backgroundGradient?: BackgroundGradient;
   headline: string;
   highlights: TextHighlight[];
   lineMode: LineMode;
@@ -5604,6 +7548,12 @@ export interface RenderCardOptions {
   allFonts?: FontPreset[];
   textOffsetX: number;
   textOffsetY: number;
+  authorOffsetX?: number;
+  authorOffsetY?: number;
+  dateOffsetX?: number;
+  dateOffsetY?: number;
+  footerOffsetX?: number;
+  footerOffsetY?: number;
   textShadow: boolean;
   textColor: string;
   highlightColor: string;
@@ -5739,6 +7689,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     logoImg,
     backgroundImg = null,
     backgroundColorOverride = '',
+    backgroundGradient,
     headline,
     highlights,
     lineMode,
@@ -5748,6 +7699,12 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     allFonts = BUILTIN_FONTS,
     textOffsetX,
     textOffsetY,
+    authorOffsetX = 0,
+    authorOffsetY = 0,
+    dateOffsetX = 0,
+    dateOffsetY = 0,
+    footerOffsetX = 0,
+    footerOffsetY = 0,
     textShadow,
     textColor,
     highlightColor,
@@ -5983,6 +7940,9 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
   let photoHitBox: RectBox = template.photoBox;
   let logoHitBox: RectBox | null = null;
   let subheadingHitBox: RectBox | null = null;
+  let authorHitBoxes: RectBox[] = [];
+  let dateHitBoxes: RectBox[] = [];
+  let footerHitBoxes: RectBox[] = [];
   const customTextHitBoxes: Array<{ id: string; box: RectBox }> = [];
   const extraImageHitBoxes: Array<{ id: string; box: RectBox }> = [];
   const decorShapeHitBoxes: Array<{ id: string; box: RectBox }> = [];
@@ -6000,6 +7960,7 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
 
       const origFillRect = ctx.fillRect.bind(ctx);
       let bgInjected = false;
+      const isCustomGradientFrame = template.styleType.startsWith('tiktok-');
       if (backgroundImg && backgroundImg.naturalWidth > 0) {
         ctx.fillRect = ((rx: number, ry: number, rw: number, rh: number) => {
           origFillRect(rx, ry, rw, rh);
@@ -6009,9 +7970,28 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
             ctx.fillRect = origFillRect;
           }
         }) as typeof ctx.fillRect;
+      } else if (backgroundGradient?.enabled && !backgroundColorOverride?.trim() && !isCustomGradientFrame) {
+        ctx.fillRect = ((rx: number, ry: number, rw: number, rh: number) => {
+          if (!bgInjected && rx === 0 && ry === 0 && rw >= W * 0.95 && rh >= H * 0.45) {
+            bgInjected = true;
+            ctx.save();
+            ctx.fillStyle = createBackgroundGradientFill(ctx, rx, ry, rw, rh, backgroundGradient);
+            origFillRect(rx, ry, rw, rh);
+            ctx.restore();
+            ctx.fillRect = origFillRect;
+            return;
+          }
+          origFillRect(rx, ry, rw, rh);
+        }) as typeof ctx.fillRect;
       }
 
-      let frameRes: { logoSlot: LogoSlot; photoHitBox: RectBox };
+      let frameRes: {
+        logoSlot: LogoSlot;
+        photoHitBox: RectBox;
+        authorHitBoxes: RectBox[];
+        dateHitBoxes: RectBox[];
+        footerHitBoxes: RectBox[];
+      };
       try {
         frameRes = drawTemplateFrame(
           ctx,
@@ -6034,11 +8014,27 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
           !isVisible('date-badge'),
           !isVisible('footer'),
           photoAdj,
+          backgroundGradient,
+          {
+            hideAuthor: !isVisible('author') || getOpacity('author') <= 0,
+            authorOffsetX,
+            authorOffsetY,
+            dateOffsetX,
+            dateOffsetY,
+            footerOffsetX,
+            footerOffsetY,
+            authorOpacity: getOpacity('author'),
+            dateOpacity: isVisible('date-badge') ? getOpacity('date-badge') : 0,
+            footerOpacity: isVisible('footer') ? getOpacity('footer') : 0,
+          },
         );
       } finally {
         ctx.fillRect = origFillRect;
       }
       logoSlot = frameRes.logoSlot;
+      authorHitBoxes = frameRes.authorHitBoxes;
+      dateHitBoxes = frameRes.dateHitBoxes;
+      footerHitBoxes = frameRes.footerHitBoxes;
       if (photoDrawnInFrame) {
         photoHitBox = frameRes.photoHitBox;
       }
@@ -6211,13 +8207,66 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
           let cursorX = alignLeft ? leftEdge : alignRight ? rightEdge - lineW : centerX - lineW / 2;
           const lineY = firstLineY + lineIdx * finalLineHeight;
 
+          interface BrushRun {
+            key: string;
+            x: number;
+            width: number;
+            bgColor: string;
+            style: 'brush' | 'ribbon' | 'text';
+          }
+          const runs: BrushRun[] = [];
+          let activeRun: BrushRun | null = null;
+          let scanX = cursorX;
+          for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+            const token = tokens[tIdx];
+            for (const seg of token.segments) {
+              const segW = ctx.measureText(seg.text).width;
+              if (seg.bgColor && seg.style !== 'text') {
+                const key = `${seg.bgColor}|${seg.style ?? 'brush'}`;
+                if (activeRun && activeRun.key === key) {
+                  activeRun.width = scanX + segW - activeRun.x;
+                } else {
+                  if (activeRun) runs.push(activeRun);
+                  activeRun = { key, x: scanX, width: segW, bgColor: seg.bgColor, style: seg.style ?? 'brush' };
+                }
+              } else {
+                if (activeRun) {
+                  runs.push(activeRun);
+                  activeRun = null;
+                }
+              }
+              scanX += segW;
+            }
+            if (tIdx < tokens.length - 1) {
+              const spaceHi = token.trailingSpaceHighlight;
+              if (activeRun && spaceHi && spaceHi.bgColor && spaceHi.style !== 'text') {
+                const spKey = `${spaceHi.bgColor}|${spaceHi.style ?? 'brush'}`;
+                if (activeRun.key === spKey) {
+                  activeRun.width += spaceWidth;
+                } else {
+                  runs.push(activeRun);
+                  activeRun = null;
+                }
+              } else if (activeRun) {
+                runs.push(activeRun);
+                activeRun = null;
+              }
+              scanX += spaceWidth;
+            }
+          }
+          if (activeRun) runs.push(activeRun);
+
+          for (const run of runs) {
+            drawBrushStrokeHighlight(ctx, run.x, lineY, run.width, finalFontSize, run.bgColor, run.style);
+          }
+
           for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
             const token = tokens[tIdx];
             for (const seg of token.segments) {
               if (hasOutline) {
                 ctx.strokeText(seg.text, cursorX, lineY);
               }
-              ctx.fillStyle = seg.highlighted ? highlightColor : textColor;
+              ctx.fillStyle = seg.textColor ? seg.textColor : seg.highlighted ? highlightColor : textColor;
               ctx.fillText(seg.text, cursorX, lineY);
               cursorX += ctx.measureText(seg.text).width;
             }
@@ -6484,17 +8533,85 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     ctx.restore();
   }
 
+  const mergeBoxes = (boxes: RectBox[]): RectBox | null => {
+    if (!boxes || boxes.length === 0) return null;
+    let minX = boxes[0].x;
+    let minY = boxes[0].y;
+    let maxX = boxes[0].x + boxes[0].width;
+    let maxY = boxes[0].y + boxes[0].height;
+    for (let i = 1; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.width > maxX) maxX = b.x + b.width;
+      if (b.y + b.height > maxY) maxY = b.y + b.height;
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(20, maxX - minX),
+      height: Math.max(20, maxY - minY),
+    };
+  };
+
+  if (!isExport && snapState?.isDragging && (snapState.snappedX || snapState.snappedY) && selectedLayerId && selectedLayerId !== 'headline') {
+    const snapBox =
+      selectedLayerId === 'subheading'
+        ? subheadingHitBox
+        : selectedLayerId === 'author'
+        ? mergeBoxes(authorHitBoxes)
+        : selectedLayerId === 'date-badge'
+        ? mergeBoxes(dateHitBoxes)
+        : selectedLayerId === 'footer'
+        ? mergeBoxes(footerHitBoxes)
+        : null;
+    if (snapBox) {
+      const gx = snapBox.x + snapBox.width / 2;
+      const gy = snapBox.y + snapBox.height / 2;
+      ctx.save();
+      ctx.strokeStyle = '#faab3f';
+      ctx.lineWidth = Math.max(2, Math.round(W * 0.002));
+      ctx.setLineDash([Math.round(W * 0.008), Math.round(W * 0.006)]);
+      if (snapState.snappedX) {
+        ctx.beginPath();
+        ctx.moveTo(gx, Math.max(0, gy - 140));
+        ctx.lineTo(gx, Math.min(H, gy + 140));
+        ctx.stroke();
+      }
+      if (snapState.snappedY) {
+        ctx.beginPath();
+        ctx.moveTo(Math.max(0, gx - 240), gy);
+        ctx.lineTo(Math.min(W, gx + 240), gy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   if (!isExport && outlineLayerId) {
     let targetBox: RectBox | null = null;
     if (outlineLayerId === 'headline' && trimmedHeadline.length > 0) targetBox = textHitBox;
     else if (outlineLayerId === 'photo') targetBox = photoHitBox;
     else if (outlineLayerId === 'logo') targetBox = logoHitBox;
     else if (outlineLayerId === 'subheading') targetBox = subheadingHitBox;
+    else if (outlineLayerId === 'author') targetBox = mergeBoxes(authorHitBoxes);
     else if (outlineLayerId === 'frame') targetBox = { x: 8, y: 8, width: W - 16, height: H - 16 };
     else if (outlineLayerId === 'footer') {
-      targetBox = { x: Math.round(W * 0.06), y: Math.round(H * 0.88), width: Math.round(W * 0.88), height: Math.round(H * 0.1) };
+      targetBox =
+        mergeBoxes(footerHitBoxes) ?? {
+          x: Math.round(W * 0.06),
+          y: Math.round(H * 0.88),
+          width: Math.round(W * 0.88),
+          height: Math.round(H * 0.1),
+        };
     } else if (outlineLayerId === 'date-badge') {
-      targetBox = { x: Math.round(W * 0.04), y: Math.round(H * 0.03), width: Math.round(W * 0.44), height: Math.round(H * 0.08) };
+      targetBox =
+        mergeBoxes(dateHitBoxes) ?? {
+          x: Math.round(W * 0.04),
+          y: Math.round(H * 0.03),
+          width: Math.round(W * 0.44),
+          height: Math.round(H * 0.08),
+        };
     } else if (outlineLayerId.startsWith('text:')) {
       targetBox = customTextHitBoxes.find((b) => b.id === outlineLayerId.slice(5))?.box ?? null;
     } else if (outlineLayerId.startsWith('image:')) {
@@ -6530,6 +8647,9 @@ export function renderCardToContext(opts: RenderCardOptions): RenderResult {
     photoHitBox,
     logoHitBox,
     subheadingHitBox,
+    authorHitBoxes,
+    dateHitBoxes,
+    footerHitBoxes,
     customTextHitBoxes,
     extraImageHitBoxes,
     decorShapeHitBoxes,
@@ -6571,6 +8691,7 @@ export function renderTemplateThumbnail(
     logoImg: null,
     backgroundImg,
     backgroundColorOverride: snapshot.backgroundColorOverride,
+    backgroundGradient: snapshot.backgroundGradient,
     headline: snapshot.headline,
     highlights: snapshot.highlights,
     lineMode: snapshot.lineMode,
@@ -6580,6 +8701,12 @@ export function renderTemplateThumbnail(
     allFonts: BUILTIN_FONTS,
     textOffsetX: snapshot.textOffsetX,
     textOffsetY: snapshot.textOffsetY,
+    authorOffsetX: snapshot.authorOffsetX ?? 0,
+    authorOffsetY: snapshot.authorOffsetY ?? 0,
+    dateOffsetX: snapshot.dateOffsetX ?? 0,
+    dateOffsetY: snapshot.dateOffsetY ?? 0,
+    footerOffsetX: snapshot.footerOffsetX ?? 0,
+    footerOffsetY: snapshot.footerOffsetY ?? 0,
     textShadow: snapshot.textShadow,
     textColor: snapshot.textColor,
     highlightColor: snapshot.highlightColor,

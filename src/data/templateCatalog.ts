@@ -8,36 +8,57 @@ export interface CategoryMeta {
 
 export const CATEGORY_LIST: CategoryMeta[] = [
   { id: 'সব', label: 'সব', bnLabel: 'সকল টেমপ্লেট' },
-  { id: 'Breaking News', label: 'Breaking News', bnLabel: 'ব্রেকিং নিউজ' },
-  { id: 'Reporter', label: 'Reporter', bnLabel: 'রিপোর্টার' },
-  { id: 'National News', label: 'National News', bnLabel: 'জাতীয় সংবাদ' },
-  { id: 'International News', label: 'International News', bnLabel: 'আন্তর্জাতিক সংবাদ' },
-  { id: 'Political News', label: 'Political News', bnLabel: 'রাজনৈতিক পোস্টার' },
-  { id: 'Islamic', label: 'Islamic', bnLabel: 'ইসলামিক' },
-  { id: 'Festival', label: 'Festival', bnLabel: 'উৎসব ও দিবস' },
-  { id: 'Birthday', label: 'Birthday', bnLabel: 'জন্মদিন' },
-  { id: 'Sports', label: 'Sports', bnLabel: 'খেলাধুলা' },
-  { id: 'Technology', label: 'Technology', bnLabel: 'প্রযুক্তি' },
-  { id: 'Profile Card', label: 'Profile Card', bnLabel: 'প্রোফাইল কার্ড' },
-  { id: 'Social Media Post', label: 'Social Media Post', bnLabel: 'সোশ্যাল মিডিয়া পোস্ট' },
-  { id: 'Education', label: 'Education', bnLabel: 'শিক্ষা' },
-  { id: 'Entertainment', label: 'Entertainment', bnLabel: 'বিনোদন' },
+  { id: 'টিকটক', label: 'টিকটক', bnLabel: 'টিকটক ফটোকার্ড' },
+  { id: 'Breaking News', label: 'ব্রেকিং নিউজ', bnLabel: 'ব্রেকিং নিউজ' },
+  { id: 'Reporter', label: 'রিপোর্টার', bnLabel: 'রিপোর্টার' },
+  { id: 'National News', label: 'জাতীয় সংবাদ', bnLabel: 'জাতীয় সংবাদ' },
+  { id: 'International News', label: 'আন্তর্জাতিক সংবাদ', bnLabel: 'আন্তর্জাতিক সংবাদ' },
+  { id: 'Political News', label: 'রাজনৈতিক পোস্টার', bnLabel: 'রাজনৈতিক পোস্টার' },
+  { id: 'Islamic', label: 'ইসলামিক', bnLabel: 'ইসলামিক' },
+  { id: 'Festival', label: 'উৎসব ও দিবস', bnLabel: 'উৎসব ও দিবস' },
+  { id: 'Birthday', label: 'জন্মদিন', bnLabel: 'জন্মদিন' },
+  { id: 'Sports', label: 'খেলাধুলা', bnLabel: 'খেলাধুলা' },
+  { id: 'Technology', label: 'প্রযুক্তি', bnLabel: 'প্রযুক্তি' },
+  { id: 'Profile Card', label: 'প্রোফাইল কার্ড', bnLabel: 'প্রোফাইল কার্ড' },
+  { id: 'Social Media Post', label: 'সোশ্যাল মিডিয়া পোস্ট', bnLabel: 'সোশ্যাল মিডিয়া পোস্ট' },
+  { id: 'Education', label: 'শিক্ষা', bnLabel: 'শিক্ষা' },
+  { id: 'Entertainment', label: 'বিনোদন', bnLabel: 'বিনোদন' },
 ];
 
 export const LEGACY_CATEGORY_MAP: Record<string, string> = {
   'ব্রেকিং নিউজ': 'Breaking News',
   'রিপোর্টিং': 'Reporter',
+  'রিপোর্টার': 'Reporter',
   'জাতীয়': 'National News',
+  'জাতীয় সংবাদ': 'National News',
+  'আন্তর্জাতিক সংবাদ': 'International News',
+  'রাজনৈতিক পোস্টার': 'Political News',
   'খবর': 'National News',
   'মতামত ও উক্তি': 'Social Media Post',
+  'সোশ্যাল মিডিয়া পোস্ট': 'Social Media Post',
   'প্রোফাইল ও ম্যাগাজিন': 'Profile Card',
+  'প্রোফাইল কার্ড': 'Profile Card',
   'ইসলামিক ও উৎসব': 'Islamic',
+  'ইসলামিক': 'Islamic',
+  'উৎসব ও দিবস': 'Festival',
+  'জন্মদিন': 'Birthday',
   'খেলাধুলা': 'Sports',
   'প্রযুক্তি': 'Technology',
+  'শিক্ষা': 'Education',
+  'বিনোদন': 'Entertainment',
+  'tiktok': 'টিকটক',
+  'TikTok': 'টিকটক',
+  'টিক টক': 'টিকটক',
 };
 
 export function normalizeTemplateCategory(category: string): string {
   return LEGACY_CATEGORY_MAP[category] ?? category;
+}
+
+export function getCategoryLabel(category: string): string {
+  const norm = normalizeTemplateCategory(category);
+  const found = CATEGORY_LIST.find((c) => c.id === norm || c.id === category);
+  return found ? found.label : norm;
 }
 
 interface CuratedPalettePreset {
@@ -1882,9 +1903,197 @@ const CATEGORY_CONFIGS: CategoryGeneratorConfig[] = [
       },
     ],
   },
+  {
+    category: 'টিকটক',
+    idPrefix: 'ttgen',
+    darkStyles: [
+      'tiktok-chalkboard-quote',
+      'tiktok-neon-dark-lyric',
+      'tiktok-gradient-glass-reel',
+      'tiktok-crimson-fabric-bold',
+      'tiktok-split-meme-duo',
+    ],
+    lightStyles: [
+      'tiktok-torn-paper-sad',
+      'tiktok-soft-fade-sidebar',
+      'tiktok-cream-arch-quote',
+      'tiktok-circle-aura-collage',
+      'tiktok-poetry-minimal-glow',
+    ],
+    seeds: [
+      {
+        name: 'টিকটক চকবোর্ড প্রবাসীর কষ্টের স্ট্যাটাস',
+        description: 'প্রবাস জীবনের নিঃসঙ্গতা ও পরিবারের দায়িত্ব নিয়ে ভাইরাল চকবোর্ড টিকটক কার্ড।',
+        headline: 'প্রবাস জীবন মানেই হাসিমুখের আড়ালে লুকানো হাজারো না বলা কষ্ট আর দীর্ঘশ্বাস.. 🖤✈️',
+        highlight: 'হাজারো না বলা কষ্ট',
+        kicker: 'প্রবাস কথা',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক স্ট্যাটাস',
+        cta: 'টিকটক রিলস',
+        isPopular: true,
+        isNew: true,
+        preferredStyles: ['tiktok-chalkboard-quote'],
+      },
+      {
+        name: 'ছেঁড়া কাগজের ভিন্টেজ অভিমান কার্ড',
+        description: 'টর্ন ক্রাফট পেপার, গ্রেস্কেল পোর্ট্রেট ও ক্রিমসন রিবন বার সহ স্যাড টিকটক কার্ড।',
+        headline: 'সবাইকে ভালো রাখতে গিয়ে নিজের মনের খবরটা নেওয়ার মতো মানুষটাই আর থাকলো না.. 😅💔',
+        highlight: 'নিজের মনের খবরটা',
+        kicker: 'অভিমান',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক স্ট্যাটাস',
+        cta: 'টিকটক কোটস',
+        preferLight: true,
+        isPopular: true,
+        preferredStyles: ['tiktok-torn-paper-sad'],
+      },
+      {
+        name: 'সফট মিস্ট গ্রেডিয়েন্ট টিকটক কোট',
+        description: 'সাইড ফেইডেড পোর্ট্রেট ও বাম পাশের কোটেশন ট্যাবে আবেগী টিকটক ফটোকার্ড।',
+        headline: 'মানুষ বদলে যায় না—শুধু প্রয়োজন ফুরিয়ে গেলে অভিনয়টা সুন্দরভাবে বন্ধ করে দেয়। 🥀',
+        highlight: 'অভিনয়টা সুন্দরভাবে বন্ধ',
+        kicker: 'অনুভূতি',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক কোটস',
+        cta: 'ফলো করুন আরও উক্তির জন্য',
+        preferLight: true,
+        isNew: true,
+        preferredStyles: ['tiktok-soft-fade-sidebar'],
+      },
+      {
+        name: 'ক্রিম আর্ক ও হলুদ ব্রাশ কবিতা কার্ড',
+        description: 'উষ্ণ ক্রিম গ্রেডিয়েন্ট, ব্রাশ হাইলাইট ও গোল্ডেন কোট ট্যাবে নান্দনিক টিকটক কার্ড।',
+        headline: 'একাকিত্ব তখনই সবচেয়ে গভীর হয়, যখন চারপাশে মানুষ থাকলেও মনের কথা বলার কেউ থাকে না। 🌙💔',
+        highlight: 'সবচেয়ে গভীর হয়',
+        kicker: 'নীরবতা',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: '"গভীর রাতের কথা"',
+        cta: 'সেভ করে রাখুন',
+        preferLight: true,
+        preferredStyles: ['tiktok-cream-arch-quote'],
+      },
+      {
+        name: 'ক্রিমসন ফেব্রিক ও হলুদ ব্রাশ বাস্তবতা',
+        description: 'লাল টেক্সচার্ড ব্যাকড্রপ ও সাদা আউটলাইন স্টিকার পোর্ট্রেটে ভাইরাল উক্তি কার্ড।',
+        headline: 'টাকা থাকলে মূর্খের কথাও বাণী মনে হয়, আর টাকা না থাকলে সত্য কথাও গল্পের মতো শোনায়—এটাই বাস্তবতা!',
+        highlight: 'এটাই বাস্তবতা!',
+        kicker: 'বাস্তবতা',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক রিলস',
+        cta: 'কমেন্টে মতামত দিন',
+        preferredStyles: ['tiktok-crimson-fabric-bold'],
+      },
+      {
+        name: 'রেড সার্কেল ওরা কলিজা ছোঁয়া উক্তি',
+        description: 'লাল বৃত্তাকার অরা, হলুদ ব্রাশ ব্যানার ও বোল্ড ইমপ্যাক্ট হেডলাইনে টিকটক কার্ড।',
+        headline: 'সময় পাল্টালে চেনা মানুষের চেহারাও অচেনা লাগে—তখন শুধু নীরবতা ছাড়া আর কিছুই থাকে না!',
+        highlight: 'চেনা মানুষের চেহারাও',
+        kicker: 'সময়ের খেলা',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক কনটেন্ট',
+        cta: 'REEL STUDIO',
+        preferLight: true,
+        isPopular: true,
+        preferredStyles: ['tiktok-circle-aura-collage'],
+      },
+      {
+        name: 'নিয়ন গ্লো ডার্ক লিরিক্স টিকটক',
+        description: 'ডার্ক গ্রেডিয়েন্ট অরা, মিউজিক ভাইব ও নিয়ন ব্রাশ হাইলাইটে লিরিক্স কার্ড।',
+        headline: 'রাতের নিস্তব্ধতায় পুরোনো স্মৃতিগুলো যখন ফিরে আসে, তখন ঘুমও যেন অভিমানে দূরে সরে যায়। 🎧🖤',
+        highlight: 'পুরোনো স্মৃতিগুলো',
+        kicker: 'মিডনাইট ভাইব',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'নিয়ন রিলস',
+        cta: 'Listen with headphones',
+        isNew: true,
+        preferredStyles: ['tiktok-neon-dark-lyric'],
+      },
+      {
+        name: 'কালার গ্রেডিয়েন্ট গ্লাস রিলস কার্ড',
+        description: 'আধুনিক মাল্টি-স্টপ কালার গ্রেডিয়েন্ট ও ফ্রস্টেড গ্লাস কার্ডে ট্রেন্ডিং টিকটক পোস্ট।',
+        headline: 'নিজেকে এমনভাবে গড়ে তোলো যেন কেউ অবহেলা করার আগে অন্তত দশবার ভাবতে বাধ্য হয়! 🔥✨',
+        highlight: 'দশবার ভাবতে বাধ্য',
+        kicker: 'অ্যাটিটিউড',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'ভাইরাল কোটস',
+        cta: 'ডাবল ট্যাপ করুন ❤️',
+        isPopular: true,
+        preferredStyles: ['tiktok-gradient-glass-reel'],
+      },
+      {
+        name: 'স্প্লিট মিম ও ফানি ডায়ালগ টিকটক',
+        description: 'ফানি ও স্যাভেজ টিকটক ডায়ালগ শেয়ার করার জন্য প্রাণবন্ত স্প্লিট কার্ড।',
+        headline: 'মন খারাপ হলেই আয়নার সামনে দাঁড়িয়ে হাসি—কারণ নিজের মতো সেরা কমেডিয়ান আর কেউ নেই! 😂✌️',
+        highlight: 'সেরা কমেডিয়ান',
+        kicker: 'ফান ক্লিপ',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক কমেডি',
+        cta: 'ট্যাগ করুন বন্ধুকে',
+        preferredStyles: ['tiktok-split-meme-duo'],
+      },
+      {
+        name: 'প্যাস্টেল মিনিমাল গ্লো শায়েরি কার্ড',
+        description: 'হালকা রঙের গ্রেডিয়েন্ট ও ক্যালিগ্রাফি আবহে বাংলা শায়েরি ও কবিতা কার্ড।',
+        headline: 'তুমি চলে যাওয়ার পর বুঝলাম—কিছু মানুষ জীবনে থাকে শুধুই একটি অধ্যায় শেখানোর জন্য। 🌸',
+        highlight: 'একটি অধ্যায়',
+        kicker: 'বাংলা শায়েরি',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'সাহিত্য ও উক্তি',
+        cta: 'শেয়ার করুন প্রিয়জনকে',
+        preferLight: true,
+        preferredStyles: ['tiktok-poetry-minimal-glow'],
+      },
+      {
+        name: 'মধ্যবিত্ত ছেলের জীবনের গল্প (চকবোর্ড)',
+        description: 'মধ্যবিত্ত পরিবারের দায়িত্ব ও ত্যাগের ওপর আবেগঘন চকবোর্ড টিকটক পোস্টার।',
+        headline: 'মধ্যবিত্ত ঘরের ছেলেদের শখগুলো পূরণ হতে হতে কখন যে দায়িত্বের চাপে হারিয়ে যায় কেউ বোঝে না! 😔',
+        highlight: 'দায়িত্বের চাপে হারিয়ে',
+        kicker: 'মধ্যবিত্ত',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'টিকটক স্টোরি',
+        cta: 'বাস্তব গল্প',
+        preferredStyles: ['tiktok-chalkboard-quote'],
+      },
+      {
+        name: 'বন্ধুত্ব ও বিশ্বাসঘাতকতার টর্ন পেপার কার্ড',
+        description: 'ভিন্টেজ টর্ন পেপার ডিজাইনে বিশ্বাস ও বন্ধুত্বের গভীর অনুভূতি প্রকাশের কার্ড।',
+        headline: 'যাদেরকে নিজের ছায়ার মতো বিশ্বাস করেছিলাম, অন্ধকার নামতেই তারাই সবার আগে পাশে ছিল না। 🖤',
+        highlight: 'ছায়ার মতো বিশ্বাস',
+        kicker: 'গল্পের শেষ',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'রাতের ডায়েরি',
+        cta: 'টিকটক স্ট্যাটাস',
+        preferLight: true,
+        preferredStyles: ['tiktok-torn-paper-sad'],
+      },
+      {
+        name: 'সাকসেস ও মোটিভেশন গ্রেডিয়েন্ট রিলস',
+        description: 'ড্রিমি কালার গ্রেডিয়েন্ট ও ক্লিন টাইপোগ্রাফিতে দৈনিক অনুপ্রেরণার টিকটক কার্ড।',
+        headline: 'নীরবে পরিশ্রম করে যাও—তোমার সাফল্যের আওয়াজ একদিন সবার সমালোচনা চুপ করিয়ে দেবে! 🚀',
+        highlight: 'সাফল্যের আওয়াজ',
+        kicker: 'মোটিভেশন',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'স্বপ্নজয়ী',
+        cta: 'সেভ ও ফলো করুন',
+        preferredStyles: ['tiktok-gradient-glass-reel'],
+      },
+      {
+        name: 'মা-বাবার দোয়া ইসলামিক ও আবেগী টিকটক',
+        description: 'বাবা-মায়ের প্রতি ভালোবাসা ও কৃতজ্ঞতা প্রকাশের আবেগঘন ফটোকার্ড।',
+        headline: 'পৃথিবীর সব ভালোবাসা স্বার্থের বিনিময়ে হতে পারে, কিন্তু মা-বাবার দোয়া সবসময় নিঃস্বার্থ থাকে। 🤲❤️',
+        highlight: 'নিঃস্বার্থ থাকে',
+        kicker: 'মা-বাবা',
+        authorName: 'নিশাত আহমেদ',
+        authorTitle: 'হৃদয়ের কথা',
+        cta: 'আমিন লিখুন কমেন্টে',
+        preferLight: true,
+        preferredStyles: ['tiktok-cream-arch-quote', 'tiktok-soft-fade-sidebar'],
+      },
+    ],
+  },
 ];
 
-// Generate 280+ curated, geometry-accurate templates across all categories on top of the 50 RAW_TEMPLATES (= 330+ total!)
+// Generate 310+ curated, geometry-accurate templates across all categories on top of RAW_TEMPLATES
 export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplate[] {
   const byStyle = new Map<TemplateStyleType, CardTemplate>();
   for (const tpl of rawTemplates) {
@@ -1898,7 +2107,7 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
   let seq = 0;
 
   // For each category, create rich variations across seeds x palette/style variants
-  // Target: ~20-26 per category across 14 categories = ~290+ generated + 50 raw = 340+ total templates!
+  // Target: ~20-34 per category across 15 categories
   const VARIANT_LABELS = ['এলিট', 'মডার্ন', 'ক্লাসিক', 'প্রিমিয়াম', 'ভ্যারিয়েন্ট'];
   const FONT_ROTATION_DARK = [
     'anek-bangla-heavy',
@@ -1918,15 +2127,16 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
   ];
 
   for (const cfg of CATEGORY_CONFIGS) {
-    // Desired count per category: Political News (28), Festival (28), others (20) -> total ~296 generated
-    const targetForCategory = cfg.category === 'Political News' || cfg.category === 'Festival' ? 28 : 20;
+    // Desired count per category: TikTok (34), Political News (28), Festival (28), others (20)
+    const targetForCategory =
+      cfg.category === 'টিকটক' ? 34 : cfg.category === 'Political News' || cfg.category === 'Festival' ? 28 : 20;
     let countForCat = 0;
     let round = 0;
 
     while (countForCat < targetForCategory) {
       for (let sIdx = 0; sIdx < cfg.seeds.length && countForCat < targetForCategory; sIdx++) {
         const seed = cfg.seeds[sIdx];
-        const useLight =
+        const initialLight =
           typeof seed.preferLight === 'boolean'
             ? round % 3 === 1
               ? !seed.preferLight
@@ -1936,15 +2146,69 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
         const stylePool =
           round === 0 && seed.preferredStyles && seed.preferredStyles.length > 0
             ? seed.preferredStyles
-            : useLight
+            : initialLight
               ? cfg.lightStyles
               : cfg.darkStyles;
 
         const styleType = stylePool[(sIdx + round) % stylePool.length];
         const base = byStyle.get(styleType) ?? fallbackBase;
 
+        const isWhiteSplitTikTok =
+          styleType === 'tiktok-chalkboard-quote' ||
+          styleType === 'tiktok-crimson-fabric-bold' ||
+          styleType === 'tiktok-split-meme-duo';
+        const isLightPaperTikTok =
+          styleType === 'tiktok-torn-paper-sad' ||
+          styleType === 'tiktok-soft-fade-sidebar' ||
+          styleType === 'tiktok-cream-arch-quote' ||
+          styleType === 'tiktok-circle-aura-collage';
+        const isDarkMoodyTikTok =
+          styleType === 'tiktok-neon-dark-lyric' ||
+          styleType === 'tiktok-gradient-glass-reel';
+
+        const useLight = isLightPaperTikTok
+          ? true
+          : isWhiteSplitTikTok || isDarkMoodyTikTok
+            ? false
+            : initialLight;
+
         const palettePool = useLight ? LIGHT_PALETTES : DARK_PALETTES;
-        const pPreset = palettePool[(sIdx * 3 + round * 2 + seq) % palettePool.length];
+        let pPreset = palettePool[(sIdx * 3 + round * 2 + seq) % palettePool.length];
+
+        if (styleType === 'tiktok-torn-paper-sad') {
+          const KRAFT_PALETTES: CuratedPalettePreset[] = [
+            {
+              palette: {
+                bgPrimary: '#edd2a6',
+                bgSecondary: '#cfa162',
+                accent: '#991b1b',
+                footerBg: '#1c1917',
+                footerText: '#ffffff',
+                badgeBg: '#991b1b',
+                badgeText: '#ffffff',
+                borderColor: '#78350f',
+              },
+              textColor: '#1c1917',
+              highlightColor: '#991b1b',
+            },
+            {
+              palette: {
+                bgPrimary: '#f3dec0',
+                bgSecondary: '#dfc092',
+                accent: '#b91c1c',
+                footerBg: '#1c1917',
+                footerText: '#ffffff',
+                badgeBg: '#b91c1c',
+                badgeText: '#ffffff',
+                borderColor: '#78350f',
+              },
+              textColor: '#111827',
+              highlightColor: '#b91c1c',
+            },
+          ];
+          pPreset = KRAFT_PALETTES[(sIdx + round) % KRAFT_PALETTES.length];
+        }
+
         const fontPool = useLight ? FONT_ROTATION_LIGHT : FONT_ROTATION_DARK;
         const fontId = seed.fontId ?? fontPool[(sIdx + round) % fontPool.length];
 
@@ -1958,6 +2222,64 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
         const popularityScore = (isPopular ? 85 : 40) + ((30 - countForCat) * 2) + ((sIdx * 7) % 19);
         const createdAt = baseTimestamp - seq * 3_600_000;
 
+        const isLightTextSurfaceTikTok = isWhiteSplitTikTok || isLightPaperTikTok;
+        const WHITE_TEXT_HIGHLIGHTS = ['#dc2626', '#1d4ed8', '#b91c1c', '#7c3aed', '#047857'];
+        const resolvedTextColor = isLightTextSurfaceTikTok ? '#111827' : pPreset.textColor;
+        const resolvedHighlightColor = isLightTextSurfaceTikTok
+          ? WHITE_TEXT_HIGHLIGHTS[(sIdx + round) % WHITE_TEXT_HIGHLIGHTS.length]
+          : pPreset.highlightColor;
+
+        const isGradientStyle =
+          styleType === 'tiktok-gradient-glass-reel' ||
+          styleType === 'tiktok-neon-dark-lyric' ||
+          styleType === 'tiktok-poetry-minimal-glow' ||
+          styleType === 'tiktok-soft-fade-sidebar' ||
+          styleType === 'tiktok-cream-arch-quote' ||
+          styleType === 'tiktok-split-meme-duo';
+
+        const isTikTokCategory = cfg.category === 'টিকটক';
+        const resolvedDefaultHighlights =
+          isTikTokCategory && seed.highlight
+            ? styleType === 'tiktok-torn-paper-sad'
+              ? [{ text: seed.highlight, bgColor: '#991b1b', textColor: '#ffffff', style: 'ribbon' as const }]
+              : styleType === 'tiktok-chalkboard-quote' ||
+                  styleType === 'tiktok-crimson-fabric-bold' ||
+                  styleType === 'tiktok-circle-aura-collage' ||
+                  styleType === 'tiktok-split-meme-duo' ||
+                  styleType === 'tiktok-cream-arch-quote'
+                ? [{ text: seed.highlight, bgColor: '#fde047', textColor: '#111827', style: 'brush' as const }]
+                : styleType === 'tiktok-neon-dark-lyric' || styleType === 'tiktok-gradient-glass-reel'
+                  ? [{ text: seed.highlight, bgColor: pPreset.palette.accent, textColor: '#111827', style: 'brush' as const }]
+                  : [{ text: seed.highlight, textColor: resolvedHighlightColor, style: 'text' as const }]
+            : undefined;
+
+        const resolvedCardSurface = isWhiteSplitTikTok
+          ? '#ffffff'
+          : isDarkMoodyTikTok
+            ? 'rgba(15, 23, 42, 0.58)'
+            : useLight
+              ? '#ffffff'
+              : pPreset.palette.footerBg;
+
+        const resolvedAuthorNameColor = isWhiteSplitTikTok
+          ? '#ffffff'
+          : isLightPaperTikTok
+            ? '#111827'
+            : pPreset.textColor;
+
+        const resolvedAuthorTitleColor = isWhiteSplitTikTok
+          ? '#cbd5e1'
+          : isLightPaperTikTok || useLight
+            ? '#475569'
+            : '#cbd5e1';
+
+        const resolvedVariantKey =
+          styleType === 'tiktok-chalkboard-quote'
+            ? (['abbu', 'sompod', 'physics'][sIdx % 3] as string)
+            : styleType === 'tiktok-torn-paper-sad'
+              ? 'kraft'
+              : undefined;
+
         generated.push({
           ...base,
           id,
@@ -1965,30 +2287,51 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
           description: seed.description,
           category: cfg.category,
           styleType,
+          variantKey: resolvedVariantKey,
+          defaultHighlights: resolvedDefaultHighlights,
           defaultHeadline: seed.headline,
           defaultHighlightText: seed.highlight,
-          defaultTextColor: pPreset.textColor,
-          defaultHighlightColor: pPreset.highlightColor,
+          defaultTextColor: resolvedTextColor,
+          defaultHighlightColor: resolvedHighlightColor,
           defaultFontId: fontId,
           kickerText: seed.kicker,
           footerCtaText: seed.cta ?? base.footerCtaText,
+          hasWebsiteUrl: isTikTokCategory ? true : base.hasWebsiteUrl,
+          websiteUrl: isTikTokCategory ? 'nsphotocards.vercel.app' : base.websiteUrl,
           palette: { ...pPreset.palette },
+          defaultBackgroundGradient: isGradientStyle
+            ? {
+                enabled: true,
+                type: styleType === 'tiktok-cream-arch-quote' ? 'radial' : 'linear',
+                angle: 135 + ((sIdx * 35 + round * 40) % 180),
+                colors:
+                  styleType === 'tiktok-soft-fade-sidebar'
+                    ? ['#f8fafc', '#eef2ff', '#e2e8f0']
+                    : styleType === 'tiktok-cream-arch-quote'
+                      ? ['#fffef8', '#fdf6e2', '#f7e8c1']
+                      : [pPreset.palette.bgPrimary, pPreset.palette.bgSecondary, pPreset.palette.accent],
+              }
+            : undefined,
           defaultQuoteSettings: {
             ...(base.defaultQuoteSettings || {}),
             badgeText: seed.kicker,
+            sourceText: isTikTokCategory ? '' : base.defaultQuoteSettings?.sourceText,
             quoteMarkColor: pPreset.palette.accent,
             photoRimColor: pPreset.palette.accent,
-            authorName: seed.authorName ?? base.defaultQuoteSettings?.authorName ?? 'নিশাত আহমেদ',
+            photoStyle: isDarkMoodyTikTok ? 'rim-glow' : styleType === 'tiktok-torn-paper-sad' ? 'grayscale' : 'original',
+            authorName: isTikTokCategory
+              ? 'নিশাত আহমেদ'
+              : (seed.authorName ?? base.defaultQuoteSettings?.authorName ?? 'নিশাত আহমেদ'),
             authorTitle: seed.authorTitle ?? base.defaultQuoteSettings?.authorTitle ?? 'নিশাত স্টুডিও',
-            authorNameColor: pPreset.textColor,
-            authorTitleColor: useLight ? '#475569' : '#cbd5e1',
-            cardSurfaceColor: useLight ? '#ffffff' : pPreset.palette.footerBg,
+            authorNameColor: resolvedAuthorNameColor,
+            authorTitleColor: resolvedAuthorTitleColor,
+            cardSurfaceColor: resolvedCardSurface,
           },
           isPopular,
           isNew,
           popularityScore,
           createdAt,
-          tags: [...(seed.tags || []), cfg.category, seed.kicker],
+          tags: [...(seed.tags || []), cfg.category, getCategoryLabel(cfg.category), seed.kicker],
         });
       }
       round += 1;

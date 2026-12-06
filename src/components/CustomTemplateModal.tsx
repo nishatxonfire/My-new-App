@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { ImagePlus, Layers, Sparkles, Upload, X } from 'lucide-react';
-import { CARD_TEMPLATES, CATEGORY_LIST, createSnapshotFromTemplate, toBengaliNumber } from '../data/templates';
+import { CARD_TEMPLATES, CATEGORY_LIST, createSnapshotFromTemplate, getCategoryLabel, toBengaliNumber } from '../data/templates';
 import type { CardTemplate } from '../types';
 import { sanitizeTextInput, validateAndReadImageFile } from '../utils/security';
 import { TemplatePreviewCanvas } from './TemplatePreviewCanvas';
@@ -57,7 +57,7 @@ export function CustomTemplateModal({
       ...baseTpl,
       id: `custom-tpl-preview`,
       name: sanitizeTextInput(name, 80) || 'কাস্টম টেমপ্লেট',
-      description: `${category} ক্যাটাগরিতে তৈরি নিজস্ব কাস্টম টেমপ্লেট।`,
+      description: `${getCategoryLabel(category)} ক্যাটাগরিতে তৈরি নিজস্ব কাস্টম টেমপ্লেট।`,
       category,
       canvasWidth: dimPreset.w,
       canvasHeight: dimPreset.h,
@@ -199,7 +199,7 @@ export function CustomTemplateModal({
                 >
                   {CATEGORY_LIST.filter((c) => c.id !== 'সব').map((cat) => (
                     <option key={cat.id} value={cat.id}>
-                      {cat.label} ({cat.bnLabel})
+                      {cat.label}
                     </option>
                   ))}
                 </select>

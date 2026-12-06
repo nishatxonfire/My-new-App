@@ -32,6 +32,7 @@ import {
   BASE_LAYER_ORDER,
   BUILTIN_FONTS,
   CARD_TEMPLATES,
+  DEFAULT_BACKGROUND_GRADIENT,
   DEFAULT_PHOTO_SRC,
   DEFAULT_WATERMARK_SETTINGS,
   buildQuoteSettings,
@@ -47,6 +48,7 @@ import { LearnPage } from './pages/LearnPage';
 import { MyWorkPage } from './pages/MyWorkPage';
 import { TemplatesPage, type TemplateSortMode } from './pages/TemplatesPage';
 import type {
+  BackgroundGradient,
   CardSnapshot,
   CardTemplate,
   CustomTextItem,
@@ -183,8 +185,32 @@ function normalizeSnapshot(
     photoCornerRadius: typeof raw.photoCornerRadius === 'number' ? raw.photoCornerRadius : 0,
     backgroundImageSrc: raw.backgroundImageSrc || '',
     backgroundColorOverride: raw.backgroundColorOverride || '',
+    backgroundGradient: raw.backgroundGradient
+      ? {
+          ...DEFAULT_BACKGROUND_GRADIENT,
+          ...raw.backgroundGradient,
+          colors:
+            Array.isArray(raw.backgroundGradient.colors) && raw.backgroundGradient.colors.length >= 2
+              ? [...raw.backgroundGradient.colors]
+              : [...(base.backgroundGradient?.colors || DEFAULT_BACKGROUND_GRADIENT.colors)],
+        }
+      : base.backgroundGradient
+      ? {
+          ...base.backgroundGradient,
+          colors: [...base.backgroundGradient.colors],
+        }
+      : {
+          ...DEFAULT_BACKGROUND_GRADIENT,
+          colors: [...DEFAULT_BACKGROUND_GRADIENT.colors],
+        },
     headlineStrokeWidth: typeof raw.headlineStrokeWidth === 'number' ? raw.headlineStrokeWidth : 0,
     headlineStrokeColor: raw.headlineStrokeColor || '#000000',
+    authorOffsetX: typeof raw.authorOffsetX === 'number' ? raw.authorOffsetX : 0,
+    authorOffsetY: typeof raw.authorOffsetY === 'number' ? raw.authorOffsetY : 0,
+    dateOffsetX: typeof raw.dateOffsetX === 'number' ? raw.dateOffsetX : 0,
+    dateOffsetY: typeof raw.dateOffsetY === 'number' ? raw.dateOffsetY : 0,
+    footerOffsetX: typeof raw.footerOffsetX === 'number' ? raw.footerOffsetX : 0,
+    footerOffsetY: typeof raw.footerOffsetY === 'number' ? raw.footerOffsetY : 0,
     templatePhotoTransforms:
       raw.templatePhotoTransforms && typeof raw.templatePhotoTransforms === 'object'
         ? raw.templatePhotoTransforms
@@ -259,9 +285,19 @@ function loadInitialActiveId(projects: SavedProject[]): string {
   return projects[0]?.id ?? 'bd9e0e2a-0814-45f4-98b2-8eab95921324';
 }
 
-function hitTestBox(x: number, y: number, box: RectBox | null | undefined): boolean {
+function hitTestBox(x: number, y: number, box: RectBox | null | undefined, extraPad = 0): boolean {
   if (!box) return false;
-  return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+  return (
+    x >= box.x - extraPad &&
+    x <= box.x + box.width + extraPad &&
+    y >= box.y - extraPad &&
+    y <= box.y + box.height + extraPad
+  );
+}
+
+function hitTestAnyBox(x: number, y: number, boxes: RectBox[] | null | undefined, extraPad = 0): boolean {
+  if (!boxes || boxes.length === 0) return false;
+  return boxes.some((b) => hitTestBox(x, y, b, extraPad));
 }
 
 const VALID_VIEWS: ViewMode[] = ['home', 'templates', 'editor', 'my-work', 'learn'];
@@ -355,6 +391,7 @@ export default function App() {
   const [customCreatorOpen, setCustomCreatorOpen] = useState(false);
 
   const historyIdxRef = useRef<number>(0);
+  const navStackRef = useRef<RouteState[]>([{ ...initialRoute, __idx: 0 }]);
   const scrollMemoryRef = useRef<Record<string, number>>({});
   const routeRef = useRef<RouteState>(initialRoute);
   routeRef.current = {
@@ -449,6 +486,9 @@ export default function App() {
       | 'none'
       | 'headline'
       | 'subheading'
+      | 'author'
+      | 'date-badge'
+      | 'footer'
       | 'photo'
       | 'photo-scale'
       | 'photo-pinch'
@@ -558,14 +598,14 @@ export default function App() {
       ...routeRef.current,
       __idx: 0,
     };
+    navStackRef.current = [startRoute];
     try {
       window.history.replaceState(startRoute, '', buildHashFromRoute(startRoute));
     } catch {
       // ignore history errors
     }
 
-    const onPopState = (event: PopStateEvent) => {
-      const state = (event.state as RouteState | null) ?? readInitialRouteFromHash();
+    const applyExternalRoute = (state: RouteState) => {
       const idx = typeof state.__idx === 'number' ? state.__idx : 0;
       historyIdxRef.current = idx;
 
@@ -576,6 +616,21 @@ export default function App() {
           : 'templates';
       const nextGalleryCat = state.galleryCategory || 'সব';
       const nextHomeCat = state.homeCategory || 'সব';
+
+      const nextRoute: RouteState = {
+        view: nextView,
+        returnView: nextReturn,
+        galleryCategory: nextGalleryCat,
+        homeCategory: nextHomeCat,
+        __idx: idx,
+      };
+
+      const stackIdx = navStackRef.current.findIndex((item) => item.__idx === idx);
+      if (stackIdx >= 0) {
+        navStackRef.current = navStackRef.current.slice(0, stackIdx + 1);
+      } else {
+        navStackRef.current = [...navStackRef.current.slice(-40), nextRoute];
+      }
 
       setCurrentView(nextView);
       setEditorReturnView(nextReturn);
@@ -590,8 +645,29 @@ export default function App() {
       }
     };
 
+    const onPopState = (event: PopStateEvent) => {
+      const state = (event.state as RouteState | null) ?? readInitialRouteFromHash();
+      applyExternalRoute(state);
+    };
+
+    const onHashChange = () => {
+      const hashRoute = readInitialRouteFromHash();
+      const cur = routeRef.current;
+      if (
+        hashRoute.view !== cur.view ||
+        hashRoute.galleryCategory !== cur.galleryCategory ||
+        hashRoute.homeCategory !== cur.homeCategory
+      ) {
+        applyExternalRoute({ ...hashRoute, __idx: historyIdxRef.current });
+      }
+    };
+
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onHashChange);
+    };
   }, []);
 
   const navigateTo = useCallback(
@@ -632,6 +708,23 @@ export default function App() {
         __idx: nextIdx,
       };
 
+      if (historyMode === 'replace') {
+        const copy = [...navStackRef.current];
+        if (copy.length > 0) copy[copy.length - 1] = nextRoute;
+        else copy.push(nextRoute);
+        navStackRef.current = copy;
+      } else {
+        const last = navStackRef.current[navStackRef.current.length - 1];
+        const isDuplicate =
+          last &&
+          last.view === nextRoute.view &&
+          last.galleryCategory === nextRoute.galleryCategory &&
+          last.homeCategory === nextRoute.homeCategory;
+        if (!isDuplicate) {
+          navStackRef.current = [...navStackRef.current.slice(-49), nextRoute];
+        }
+      }
+
       try {
         if (historyMode === 'replace') {
           window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
@@ -653,43 +746,98 @@ export default function App() {
   );
 
   const handleChangeGalleryCategory = useCallback((cat: string) => {
+    const prev = routeRef.current;
     setGalleryCategoryFilter(cat);
     setGalleryVisibleCount(24);
+    if (cat === prev.galleryCategory) return;
+
+    const nextIdx = historyIdxRef.current + 1;
+    historyIdxRef.current = nextIdx;
     const nextRoute: RouteState = {
-      ...routeRef.current,
+      ...prev,
       galleryCategory: cat,
-      __idx: historyIdxRef.current,
+      __idx: nextIdx,
     };
+    navStackRef.current = [...navStackRef.current.slice(-49), nextRoute];
     try {
-      window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
+      window.history.pushState(nextRoute, '', buildHashFromRoute(nextRoute));
     } catch {
       // ignore
     }
   }, []);
 
   const handleChangeHomeCategory = useCallback((cat: string) => {
+    const prev = routeRef.current;
     setHomeCategoryFilter(cat);
+    if (cat === prev.homeCategory) return;
+
+    const nextIdx = historyIdxRef.current + 1;
+    historyIdxRef.current = nextIdx;
     const nextRoute: RouteState = {
-      ...routeRef.current,
+      ...prev,
       homeCategory: cat,
-      __idx: historyIdxRef.current,
+      __idx: nextIdx,
     };
+    navStackRef.current = [...navStackRef.current.slice(-49), nextRoute];
     try {
-      window.history.replaceState(nextRoute, '', buildHashFromRoute(nextRoute));
+      window.history.pushState(nextRoute, '', buildHashFromRoute(nextRoute));
     } catch {
       // ignore
     }
   }, []);
 
-  const handleExitEditor = useCallback(() => {
-    const curState = window.history.state as RouteState | null;
-    if (historyIdxRef.current > 0 && curState?.view === 'editor') {
-      window.history.back();
+  const handleGoBack = useCallback(() => {
+    const cur = routeRef.current;
+    if (cur.view !== 'editor') {
+      scrollMemoryRef.current[cur.view] = window.scrollY;
+    }
+
+    if (navStackRef.current.length > 1) {
+      const nextStack = navStackRef.current.slice(0, -1);
+      const prevRoute = nextStack[nextStack.length - 1];
+      navStackRef.current = nextStack;
+      if (typeof prevRoute.__idx === 'number') {
+        historyIdxRef.current = prevRoute.__idx;
+      }
+
+      const nextView = VALID_VIEWS.includes(prevRoute.view) ? prevRoute.view : 'home';
+      const nextReturn =
+        prevRoute.returnView && VALID_VIEWS.includes(prevRoute.returnView) && prevRoute.returnView !== 'editor'
+          ? prevRoute.returnView
+          : 'templates';
+      const nextGalleryCat = prevRoute.galleryCategory || 'সব';
+      const nextHomeCat = prevRoute.homeCategory || 'সব';
+
+      setCurrentView(nextView);
+      setEditorReturnView(nextReturn);
+      setGalleryCategoryFilter(nextGalleryCat);
+      setHomeCategoryFilter(nextHomeCat);
+
+      try {
+        window.history.replaceState(prevRoute, '', buildHashFromRoute(prevRoute));
+      } catch {
+        // ignore
+      }
+
+      const restoreY = nextView === 'editor' ? 0 : (scrollMemoryRef.current[nextView] ?? 0);
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: restoreY, behavior: 'auto' });
+      });
       return;
     }
-    const target = editorReturnView === 'editor' ? 'templates' : editorReturnView;
-    navigateTo(target, undefined, 'replace');
+
+    if (cur.view === 'editor') {
+      const target = editorReturnView === 'editor' ? 'templates' : editorReturnView;
+      navigateTo(target, undefined, 'replace');
+      return;
+    }
+
+    if (cur.view !== 'home') {
+      navigateTo('home', undefined, 'replace');
+    }
   }, [editorReturnView, navigateTo]);
+
+  const handleExitEditor = handleGoBack;
 
   useEffect(() => {
     let cancelled = false;
@@ -1015,11 +1163,10 @@ export default function App() {
       commitHistory();
       const prevTpl = getTemplateById(snapshot.templateId, customTemplates);
       const nextQuote = buildQuoteSettings(tpl);
+      const freshTplSnap = createSnapshotFromTemplate(tpl);
       const keepHeadline =
         snapshot.headline.trim() !== prevTpl.defaultHeadline.trim() && snapshot.headline.trim().length > 0;
       const nextHeadline = keepHeadline ? snapshot.headline : tpl.defaultHeadline;
-      const hiText = tpl.defaultHighlightText;
-      const hiStart = hiText ? nextHeadline.indexOf(hiText) : -1;
 
       const keepKicker =
         snapshot.kickerText.trim() !== prevTpl.kickerText.trim() && snapshot.kickerText.trim().length > 0;
@@ -1027,6 +1174,23 @@ export default function App() {
       const keepFooterCta =
         snapshot.footerCtaText.trim() !== prevTpl.footerCtaText.trim() && snapshot.footerCtaText.trim().length > 0;
       const nextFooterCta = keepFooterCta ? snapshot.footerCtaText : tpl.footerCtaText;
+
+      const keepWebsiteUrl =
+        snapshot.websiteUrl.trim() !== prevTpl.websiteUrl.trim() &&
+        snapshot.websiteUrl.trim().length > 0 &&
+        snapshot.websiteUrl.trim() !== '@nishatstudio';
+      const nextWebsiteUrl = keepWebsiteUrl ? snapshot.websiteUrl : tpl.websiteUrl;
+
+      const prevQuote = buildQuoteSettings(prevTpl);
+      const prevAuthor = prevQuote.authorName.trim();
+      const curAuthor = snapshot.quoteSettings.authorName.trim();
+      const keepAuthorName = curAuthor.length > 0 && curAuthor !== prevAuthor;
+      const nextAuthorName = keepAuthorName ? snapshot.quoteSettings.authorName : nextQuote.authorName;
+
+      const prevTitle = prevQuote.authorTitle.trim();
+      const curTitle = snapshot.quoteSettings.authorTitle.trim();
+      const keepAuthorTitle = curTitle.length > 0 && curTitle !== prevTitle;
+      const nextAuthorTitle = keepAuthorTitle ? snapshot.quoteSettings.authorTitle : nextQuote.authorTitle;
 
       setSnapshot((prev) => {
         const nextTransforms = {
@@ -1052,33 +1216,46 @@ export default function App() {
           templateId: tpl.id,
           projectName: prev.projectName === prevTpl.name ? tpl.name : prev.projectName,
           headline: nextHeadline,
-          highlights: !keepHeadline
-            ? hiText && hiStart >= 0
-              ? [{ id: `hi-${tpl.id}`, start: hiStart, end: hiStart + hiText.length, text: hiText }]
-              : []
-            : prev.highlights,
+          highlights: !keepHeadline ? freshTplSnap.highlights : prev.highlights,
           lineMode: 'auto',
           fontId: tpl.defaultFontId || prev.fontId,
           fontSizePercent: 100,
           lineGapPercent: 92,
           textOffsetX: 0,
           textOffsetY: 0,
+          authorOffsetX: 0,
+          authorOffsetY: 0,
+          dateOffsetX: 0,
+          dateOffsetY: 0,
+          footerOffsetX: 0,
+          footerOffsetY: 0,
           textColor: tpl.defaultTextColor,
           highlightColor: tpl.defaultHighlightColor,
           headlineAlign: tpl.headlineAlign,
           kickerText: nextKicker,
           footerCtaText: nextFooterCta,
-          websiteUrl: tpl.websiteUrl || prev.websiteUrl,
+          websiteUrl: nextWebsiteUrl,
           palette: { ...tpl.palette },
+          backgroundColorOverride: '',
+          backgroundGradient: freshTplSnap.backgroundGradient
+            ? {
+                ...freshTplSnap.backgroundGradient,
+                colors: [...freshTplSnap.backgroundGradient.colors],
+              }
+            : {
+                ...DEFAULT_BACKGROUND_GRADIENT,
+                enabled: false,
+                colors: [tpl.palette.bgPrimary, tpl.palette.bgSecondary],
+              },
           quoteSettings: {
             ...nextQuote,
             badgeText: nextKicker,
-            authorName: prev.quoteSettings.authorName || nextQuote.authorName,
-            authorTitle: prev.quoteSettings.authorTitle || nextQuote.authorTitle,
+            authorName: nextAuthorName,
+            authorTitle: nextAuthorTitle,
             photoStyle: prev.quoteSettings.photoStyle,
             photoRimColor: prev.quoteSettings.photoRimColor,
           },
-          subheading: { ...prev.subheading, color: tpl.defaultTextColor },
+          subheading: { ...prev.subheading, offsetX: 0, offsetY: 0, color: tpl.defaultTextColor },
           // Keep user's selected photo file, but isolate position/zoom/crop per template:
           photoSrc: prev.photoSrc || DEFAULT_PHOTO_SRC,
           photoOriginalSrc: prev.photoOriginalSrc,
@@ -1213,6 +1390,7 @@ export default function App() {
       logoImg,
       backgroundImg,
       backgroundColorOverride: snapshot.backgroundColorOverride,
+      backgroundGradient: snapshot.backgroundGradient,
       headline: snapshot.headline,
       highlights: snapshot.highlights,
       lineMode: snapshot.lineMode,
@@ -1222,6 +1400,12 @@ export default function App() {
       allFonts,
       textOffsetX: snapshot.textOffsetX,
       textOffsetY: snapshot.textOffsetY,
+      authorOffsetX: snapshot.authorOffsetX ?? 0,
+      authorOffsetY: snapshot.authorOffsetY ?? 0,
+      dateOffsetX: snapshot.dateOffsetX ?? 0,
+      dateOffsetY: snapshot.dateOffsetY ?? 0,
+      footerOffsetX: snapshot.footerOffsetX ?? 0,
+      footerOffsetY: snapshot.footerOffsetY ?? 0,
       textShadow: snapshot.textShadow,
       textColor: snapshot.textColor,
       highlightColor: snapshot.highlightColor,
@@ -1325,6 +1509,7 @@ export default function App() {
         logoImg,
         backgroundImg,
         backgroundColorOverride: snapshot.backgroundColorOverride,
+        backgroundGradient: snapshot.backgroundGradient,
         headline: snapshot.headline,
         highlights: snapshot.highlights,
         lineMode: snapshot.lineMode,
@@ -1334,6 +1519,12 @@ export default function App() {
         allFonts,
         textOffsetX: snapshot.textOffsetX,
         textOffsetY: snapshot.textOffsetY,
+        authorOffsetX: snapshot.authorOffsetX ?? 0,
+        authorOffsetY: snapshot.authorOffsetY ?? 0,
+        dateOffsetX: snapshot.dateOffsetX ?? 0,
+        dateOffsetY: snapshot.dateOffsetY ?? 0,
+        footerOffsetX: snapshot.footerOffsetX ?? 0,
+        footerOffsetY: snapshot.footerOffsetY ?? 0,
         textShadow: snapshot.textShadow,
         textColor: snapshot.textColor,
         highlightColor: snapshot.highlightColor,
@@ -1617,6 +1808,37 @@ export default function App() {
               textOffsetY: Math.max(-0.85, Math.min(0.85, prev.textOffsetY + dy)),
             };
           }
+          if (selectedLayerId === 'subheading') {
+            return {
+              ...prev,
+              subheading: {
+                ...prev.subheading,
+                offsetX: Math.max(-0.85, Math.min(0.85, prev.subheading.offsetX + dx)),
+                offsetY: Math.max(-0.85, Math.min(0.85, prev.subheading.offsetY + dy)),
+              },
+            };
+          }
+          if (selectedLayerId === 'author') {
+            return {
+              ...prev,
+              authorOffsetX: Math.max(-0.85, Math.min(0.85, (prev.authorOffsetX ?? 0) + dx)),
+              authorOffsetY: Math.max(-0.85, Math.min(0.85, (prev.authorOffsetY ?? 0) + dy)),
+            };
+          }
+          if (selectedLayerId === 'date-badge') {
+            return {
+              ...prev,
+              dateOffsetX: Math.max(-0.85, Math.min(0.85, (prev.dateOffsetX ?? 0) + dx)),
+              dateOffsetY: Math.max(-0.85, Math.min(0.85, (prev.dateOffsetY ?? 0) + dy)),
+            };
+          }
+          if (selectedLayerId === 'footer') {
+            return {
+              ...prev,
+              footerOffsetX: Math.max(-0.85, Math.min(0.85, (prev.footerOffsetX ?? 0) + dx)),
+              footerOffsetY: Math.max(-0.85, Math.min(0.85, (prev.footerOffsetY ?? 0) + dy)),
+            };
+          }
           if (selectedLayerId === 'photo') {
             return {
               ...prev,
@@ -1869,7 +2091,7 @@ export default function App() {
         const id = layerId.slice(5);
         const hit = renderRes.customTextHitBoxes.find((b) => b.id === id);
         const item = snapshot.customTexts.find((t) => t.id === id);
-        if (hit && item && hitTestBox(cx, cy, hit.box)) {
+        if (hit && item && hitTestBox(cx, cy, hit.box, 24)) {
           if (!gestureHistoryCommittedRef.current) {
             commitHistory();
             gestureHistoryCommittedRef.current = true;
@@ -1890,7 +2112,7 @@ export default function App() {
           };
           return;
         }
-      } else if (layerId === 'logo' && hitTestBox(cx, cy, renderRes.logoHitBox)) {
+      } else if (layerId === 'logo' && hitTestBox(cx, cy, renderRes.logoHitBox, 20)) {
         if (!gestureHistoryCommittedRef.current) {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
@@ -1909,7 +2131,7 @@ export default function App() {
           initLogoY: snapshot.logoSettings.y,
         };
         return;
-      } else if (layerId === 'subheading' && hitTestBox(cx, cy, renderRes.subheadingHitBox)) {
+      } else if (layerId === 'subheading' && hitTestBox(cx, cy, renderRes.subheadingHitBox, 24)) {
         if (!gestureHistoryCommittedRef.current) {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
@@ -1928,7 +2150,64 @@ export default function App() {
           initOffsetY: snapshot.subheading.offsetY,
         };
         return;
-      } else if (layerId === 'headline' && hitTestBox(cx, cy, renderRes.textHitBox)) {
+      } else if (layerId === 'author' && hitTestAnyBox(cx, cy, renderRes.authorHitBoxes, 24)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('author');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'author',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initOffsetX: snapshot.authorOffsetX ?? 0,
+          initOffsetY: snapshot.authorOffsetY ?? 0,
+        };
+        return;
+      } else if (layerId === 'date-badge' && hitTestAnyBox(cx, cy, renderRes.dateHitBoxes, 24)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('date-badge');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'date-badge',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initOffsetX: snapshot.dateOffsetX ?? 0,
+          initOffsetY: snapshot.dateOffsetY ?? 0,
+        };
+        return;
+      } else if (layerId === 'footer' && hitTestAnyBox(cx, cy, renderRes.footerHitBoxes, 24)) {
+        if (!gestureHistoryCommittedRef.current) {
+          commitHistory();
+          gestureHistoryCommittedRef.current = true;
+        }
+        setSelectedLayerId('footer');
+        setActiveCustomTextId(null);
+        setActiveExtraImageId(null);
+        setActiveDecorShapeId(null);
+        dragElementRef.current = {
+          ...dragElementRef.current,
+          mode: 'footer',
+          moved: false,
+          startClientX: clientX,
+          startClientY: clientY,
+          initOffsetX: snapshot.footerOffsetX ?? 0,
+          initOffsetY: snapshot.footerOffsetY ?? 0,
+        };
+        return;
+      } else if (layerId === 'headline' && hitTestBox(cx, cy, renderRes.textHitBox, 24)) {
         if (!gestureHistoryCommittedRef.current) {
           commitHistory();
           gestureHistoryCommittedRef.current = true;
@@ -2001,12 +2280,44 @@ export default function App() {
       setSnapState({ isDragging: true, snappedX, snappedY });
       setSnapshot((prev) => ({ ...prev, textOffsetX: nextX, textOffsetY: nextY }));
     } else if (state.mode === 'subheading') {
-      const nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
-      const nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      let nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      const snappedX = Math.abs(nextX) < 0.012;
+      const snappedY = Math.abs(nextY) < 0.012;
+      if (snappedX) nextX = 0;
+      if (snappedY) nextY = 0;
+      setSnapState({ isDragging: true, snappedX, snappedY });
       setSnapshot((prev) => ({
         ...prev,
         subheading: { ...prev.subheading, offsetX: nextX, offsetY: nextY },
       }));
+    } else if (state.mode === 'author') {
+      let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      let nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      const snappedX = Math.abs(nextX) < 0.012;
+      const snappedY = Math.abs(nextY) < 0.012;
+      if (snappedX) nextX = 0;
+      if (snappedY) nextY = 0;
+      setSnapState({ isDragging: true, snappedX, snappedY });
+      setSnapshot((prev) => ({ ...prev, authorOffsetX: nextX, authorOffsetY: nextY }));
+    } else if (state.mode === 'date-badge') {
+      let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      let nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      const snappedX = Math.abs(nextX) < 0.012;
+      const snappedY = Math.abs(nextY) < 0.012;
+      if (snappedX) nextX = 0;
+      if (snappedY) nextY = 0;
+      setSnapState({ isDragging: true, snappedX, snappedY });
+      setSnapshot((prev) => ({ ...prev, dateOffsetX: nextX, dateOffsetY: nextY }));
+    } else if (state.mode === 'footer') {
+      let nextX = Math.max(-0.85, Math.min(0.85, state.initOffsetX + dx));
+      let nextY = Math.max(-0.85, Math.min(0.85, state.initOffsetY + dy));
+      const snappedX = Math.abs(nextX) < 0.012;
+      const snappedY = Math.abs(nextY) < 0.012;
+      if (snappedX) nextX = 0;
+      if (snappedY) nextY = 0;
+      setSnapState({ isDragging: true, snappedX, snappedY });
+      setSnapshot((prev) => ({ ...prev, footerOffsetX: nextX, footerOffsetY: nextY }));
     } else if (state.mode === 'photo' && activePhotoImg) {
       const panX = Math.round(Math.max(-220, Math.min(220, state.initPanX + dx * 200)));
       const panY = Math.round(Math.max(-220, Math.min(220, state.initPanY + dy * 200)));
@@ -2402,6 +2713,7 @@ export default function App() {
         <MyWorkPage
           currentView={currentView}
           onNavigate={navigateTo}
+          onBack={handleGoBack}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
@@ -2434,6 +2746,7 @@ export default function App() {
         <TemplatesPage
           currentView={currentView}
           onNavigate={navigateTo}
+          onBack={handleGoBack}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
@@ -2501,6 +2814,7 @@ export default function App() {
         <LearnPage
           currentView={currentView}
           onNavigate={navigateTo}
+          onBack={handleGoBack}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           savedCount={projects.length}
@@ -2525,12 +2839,23 @@ export default function App() {
     headline: snapshot.headline,
     onChangeHeadline: (headline) => setSnapshot((prev) => ({ ...prev, headline })),
     highlights: snapshot.highlights,
-    onAddHighlight: (text, start, end) =>
+    onAddHighlight: (text, start, end, options) =>
       setSnapshot((prev) => ({
         ...prev,
         highlights: prev.highlights.some((h) => h.text === text)
           ? prev.highlights
-          : [...prev.highlights, { id: `hi-${Date.now()}`, start, end, text }],
+          : [
+              ...prev.highlights,
+              {
+                id: `hi-${Date.now()}`,
+                start,
+                end,
+                text,
+                ...(options?.bgColor ? { bgColor: options.bgColor } : {}),
+                ...(options?.textColor ? { textColor: options.textColor } : {}),
+                ...(options?.style ? { style: options.style } : {}),
+              },
+            ],
       })),
     onRemoveHighlight: (id) =>
       setSnapshot((prev) => ({
@@ -2564,6 +2889,31 @@ export default function App() {
     textOffsetY: snapshot.textOffsetY,
     onChangeTextOffset: (textOffsetX, textOffsetY) =>
       setSnapshot((prev) => ({ ...prev, textOffsetX, textOffsetY })),
+    hasMovedAnyText: Boolean(
+      snapshot.textOffsetX !== 0 ||
+        snapshot.textOffsetY !== 0 ||
+        snapshot.subheading.offsetX !== 0 ||
+        snapshot.subheading.offsetY !== 0 ||
+        (snapshot.authorOffsetX ?? 0) !== 0 ||
+        (snapshot.authorOffsetY ?? 0) !== 0 ||
+        (snapshot.dateOffsetX ?? 0) !== 0 ||
+        (snapshot.dateOffsetY ?? 0) !== 0 ||
+        (snapshot.footerOffsetX ?? 0) !== 0 ||
+        (snapshot.footerOffsetY ?? 0) !== 0,
+    ),
+    onResetAllTextPositions: () =>
+      setSnapshot((prev) => ({
+        ...prev,
+        textOffsetX: 0,
+        textOffsetY: 0,
+        authorOffsetX: 0,
+        authorOffsetY: 0,
+        dateOffsetX: 0,
+        dateOffsetY: 0,
+        footerOffsetX: 0,
+        footerOffsetY: 0,
+        subheading: { ...prev.subheading, offsetX: 0, offsetY: 0 },
+      })),
     textShadow: snapshot.textShadow,
     onChangeTextShadow: (textShadow) => setSnapshot((prev) => ({ ...prev, textShadow })),
     textColor: snapshot.textColor,
@@ -2579,6 +2929,13 @@ export default function App() {
         lineGapPercent: 92,
         textOffsetX: 0,
         textOffsetY: 0,
+        authorOffsetX: 0,
+        authorOffsetY: 0,
+        dateOffsetX: 0,
+        dateOffsetY: 0,
+        footerOffsetX: 0,
+        footerOffsetY: 0,
+        subheading: { ...prev.subheading, offsetX: 0, offsetY: 0 },
         textShadow: false,
         headlineBold: undefined,
         headlineItalic: undefined,
@@ -2588,6 +2945,17 @@ export default function App() {
         highlightColor: activeTemplate.defaultHighlightColor,
         headlineAlign: activeTemplate.headlineAlign,
         palette: { ...activeTemplate.palette },
+        backgroundColorOverride: '',
+        backgroundGradient: activeTemplate.defaultBackgroundGradient
+          ? {
+              ...activeTemplate.defaultBackgroundGradient,
+              colors: [...activeTemplate.defaultBackgroundGradient.colors],
+            }
+          : {
+              ...DEFAULT_BACKGROUND_GRADIENT,
+              enabled: false,
+              colors: [activeTemplate.palette.bgPrimary, activeTemplate.palette.bgSecondary],
+            },
         quoteSettings: {
           ...prev.quoteSettings,
           quoteMarkStyle: defaultQuote.quoteMarkStyle,
@@ -2702,7 +3070,39 @@ export default function App() {
     onClearBackgroundImage: () => setSnapshot((prev) => ({ ...prev, backgroundImageSrc: '' })),
     backgroundColorOverride: snapshot.backgroundColorOverride || '',
     onChangeBackgroundColorOverride: (backgroundColorOverride) =>
-      setSnapshot((prev) => ({ ...prev, backgroundColorOverride })),
+      setSnapshot((prev) => ({
+        ...prev,
+        backgroundColorOverride,
+        ...(backgroundColorOverride.trim() && prev.backgroundGradient?.enabled
+          ? {
+              backgroundGradient: {
+                ...prev.backgroundGradient,
+                enabled: false,
+              },
+            }
+          : {}),
+      })),
+    backgroundGradient: snapshot.backgroundGradient ?? {
+      ...DEFAULT_BACKGROUND_GRADIENT,
+      colors: [...DEFAULT_BACKGROUND_GRADIENT.colors],
+    },
+    onUpdateBackgroundGradient: (patch: Partial<BackgroundGradient>) =>
+      setSnapshot((prev) => {
+        const cur = prev.backgroundGradient ?? {
+          ...DEFAULT_BACKGROUND_GRADIENT,
+          colors: [...DEFAULT_BACKGROUND_GRADIENT.colors],
+        };
+        const next: BackgroundGradient = {
+          ...cur,
+          ...patch,
+          colors: patch.colors ? [...patch.colors] : [...cur.colors],
+        };
+        return {
+          ...prev,
+          backgroundGradient: next,
+          ...(next.enabled ? { backgroundColorOverride: '' } : {}),
+        };
+      }),
     logoSettings: snapshot.logoSettings,
     onUpdateLogoSettings: (patch) =>
       setSnapshot((prev) => ({ ...prev, logoSettings: { ...prev.logoSettings, ...patch } })),
@@ -3219,6 +3619,11 @@ export default function App() {
                   if (e.button !== 0 && e.pointerType === 'mouse') return;
                   if (spacePressed || panToolActive) return;
                   e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore pointer capture fallback
+                  }
                   activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
 
                   if (

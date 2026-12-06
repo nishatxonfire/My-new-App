@@ -89,9 +89,10 @@ export function EditorTopBar({
           onClick={() => (onBack ? onBack() : onNavigate('templates'))}
           title={backLabel || 'পূর্বের পেজে ফিরুন'}
           aria-label={backLabel || 'পূর্বের পেজে ফিরুন'}
-          className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#0F172A] transition-colors hover:bg-slate-100 sm:h-9 sm:w-9 dark:text-slate-100 dark:hover:bg-gray-800"
+          className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2 text-[12px] font-semibold text-[#0F172A] transition-colors hover:bg-slate-100 sm:px-2.5 dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-100 dark:hover:bg-gray-800"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span className="whitespace-nowrap">ফিরে যান</span>
         </button>
 
         <button
@@ -133,7 +134,7 @@ export function EditorTopBar({
                   setEditingName(true);
                 }}
                 title="প্রজেক্টের নাম বদলাতে ক্লিক করুন"
-                className="group inline-flex max-w-[110px] cursor-pointer items-center gap-1 truncate text-left text-[13.5px] font-bold text-[#0F172A] hover:text-[#4F46E5] sm:max-w-[180px] dark:text-slate-100 dark:hover:text-indigo-400"
+                className="group inline-flex max-w-[92px] cursor-pointer items-center gap-1 truncate text-left text-[13px] font-bold text-[#0F172A] hover:text-[#4F46E5] sm:max-w-[180px] sm:text-[13.5px] dark:text-slate-100 dark:hover:text-indigo-400"
               >
                 <span className="truncate">{projectName}</span>
                 <Pencil className="h-3 w-3 shrink-0 text-[#64748B] opacity-60 group-hover:opacity-100" />

@@ -42,19 +42,23 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BACKGROUND_GRADIENT_PRESETS,
   CARD_TEMPLATES,
   CATEGORY_LIST,
   DECOR_SHAPE_PRESETS,
+  DEFAULT_BACKGROUND_GRADIENT,
   EXPORT_RESOLUTION_PRESETS,
   LOGO_BADGE_OPTIONS,
   LOGO_SHAPE_OPTIONS,
   PHOTO_STYLE_OPTIONS,
   QUOTE_MARK_STYLES,
+  getCategoryLabel,
   getExportDimensions,
   isQuoteTemplate,
   toBengaliNumber,
 } from '../data/templates';
 import type {
+  BackgroundGradient,
   CardTemplate,
   CustomTextItem,
   DecorShapeItem,
@@ -180,7 +184,12 @@ export interface InspectorPanelProps {
   headline: string;
   onChangeHeadline: (value: string) => void;
   highlights: TextHighlight[];
-  onAddHighlight: (text: string, start: number, end: number) => void;
+  onAddHighlight: (
+    text: string,
+    start: number,
+    end: number,
+    options?: { bgColor?: string; textColor?: string; style?: 'text' | 'brush' | 'ribbon' },
+  ) => void;
   onRemoveHighlight: (id: string) => void;
   onClearHighlights: () => void;
   lineMode: LineMode;
@@ -206,6 +215,8 @@ export interface InspectorPanelProps {
   textOffsetX: number;
   textOffsetY: number;
   onChangeTextOffset: (x: number, y: number) => void;
+  hasMovedAnyText?: boolean;
+  onResetAllTextPositions?: () => void;
   textShadow: boolean;
   onChangeTextShadow: (enabled: boolean) => void;
   textColor: string;
@@ -263,6 +274,8 @@ export interface InspectorPanelProps {
   onClearBackgroundImage: () => void;
   backgroundColorOverride: string;
   onChangeBackgroundColorOverride: (val: string) => void;
+  backgroundGradient: BackgroundGradient;
+  onUpdateBackgroundGradient: (patch: Partial<BackgroundGradient>) => void;
   logoSettings: LogoSettings;
   onUpdateLogoSettings: (patch: Partial<LogoSettings>) => void;
   onTriggerLogoUpload: () => void;
@@ -352,6 +365,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
     textOffsetX,
     textOffsetY,
     onChangeTextOffset,
+    hasMovedAnyText = false,
+    onResetAllTextPositions,
     textShadow,
     onChangeTextShadow,
     textColor,
@@ -409,6 +424,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onClearBackgroundImage,
     backgroundColorOverride,
     onChangeBackgroundColorOverride,
+    backgroundGradient,
+    onUpdateBackgroundGradient,
     logoSettings,
     onUpdateLogoSettings,
     onTriggerLogoUpload,
@@ -463,6 +480,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const [tplCategory, setTplCategory] = useState('সব');
   const [tplSearch, setTplSearch] = useState('');
   const [tplVisibleCount, setTplVisibleCount] = useState(20);
+  const [highlightMode, setHighlightMode] = useState<'default' | 'yellow-brush' | 'red-brush' | 'black-brush' | 'red-ribbon'>('default');
 
   const isQuote = isQuoteTemplate(activeTemplate.styleType);
   const isQaSplit = activeTemplate.styleType === 'quote-qa-split';
@@ -487,10 +505,27 @@ export function InspectorPanel(props: InspectorPanelProps) {
       return (
         t.name.toLowerCase().includes(q) ||
         t.category.toLowerCase().includes(q) ||
+        getCategoryLabel(t.category).toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q)
       );
     });
   }, [allTemplates, tplCategory, tplSearch, favoriteSet]);
+
+  const getHighlightStyleOptions = () => {
+    if (highlightMode === 'yellow-brush') {
+      return { bgColor: '#fde047', textColor: '#111827', style: 'brush' as const };
+    }
+    if (highlightMode === 'red-brush') {
+      return { bgColor: '#dc2626', textColor: '#ffffff', style: 'brush' as const };
+    }
+    if (highlightMode === 'black-brush') {
+      return { bgColor: '#111827', textColor: '#fde047', style: 'brush' as const };
+    }
+    if (highlightMode === 'red-ribbon') {
+      return { bgColor: '#991b1b', textColor: '#ffffff', style: 'ribbon' as const };
+    }
+    return undefined;
+  };
 
   const highlightSelection = () => {
     const el = headlineInputRef.current;
@@ -501,7 +536,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
       const selected = headline.slice(start, end).trim();
       if (selected) {
         onCommitHistory();
-        onAddHighlight(selected, start, end);
+        onAddHighlight(selected, start, end, getHighlightStyleOptions());
       }
     }
   };
@@ -531,6 +566,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
         title: 'তারিখ ও ব্যাজ',
         subtitle: kickerText.trim() || dateText.trim() || 'ডিফল্ট তারিখ',
         icon: Calendar,
+      };
+    }
+    if (id === 'author') {
+      return {
+        title: 'লেখক ও পরিচিতি',
+        subtitle: quoteSettings.authorName.trim() || quoteSettings.authorTitle.trim() || 'লেখকের নাম',
+        icon: User,
       };
     }
     if (id === 'footer') {
@@ -595,6 +637,187 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const chipClass =
     'cursor-pointer rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-all';
 
+  const gradColors = backgroundGradient?.colors?.length >= 2
+    ? backgroundGradient.colors
+    : [palette.bgPrimary, palette.bgSecondary];
+
+  const renderGradientControls = () => (
+    <div className="space-y-2.5 rounded-xl border border-[#E5E7EB] bg-white/75 p-2.5 dark:border-[#1F2937] dark:bg-[#111827]/70">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#0F172A] dark:text-slate-100">
+          <Sparkles className="h-3.5 w-3.5 text-[#4F46E5]" />
+          <span>কালার গ্রেডিয়েন্ট (Color Gradient)</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {backgroundGradient.enabled && (
+            <button
+              type="button"
+              onClick={() => {
+                onCommitHistory();
+                onUpdateBackgroundGradient({
+                  ...DEFAULT_BACKGROUND_GRADIENT,
+                  enabled: false,
+                  colors: [activeTemplate.palette.bgPrimary, activeTemplate.palette.bgSecondary],
+                });
+              }}
+              className="cursor-pointer text-[11px] font-semibold text-[#64748B] hover:text-[#0F172A] dark:text-slate-400"
+            >
+              রিসেট
+            </button>
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={backgroundGradient.enabled}
+            onClick={() => {
+              onCommitHistory();
+              onUpdateBackgroundGradient({ enabled: !backgroundGradient.enabled });
+            }}
+            className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              backgroundGradient.enabled
+                ? 'bg-[#4F46E5] text-white'
+                : 'border border-[#E5E7EB] bg-white text-[#64748B] dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-300'
+            }`}
+          >
+            {backgroundGradient.enabled ? 'চালু' : 'বন্ধ'}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-4 gap-1.5">
+        {BACKGROUND_GRADIENT_PRESETS.map((preset) => {
+          const cssBg =
+            preset.type === 'radial'
+              ? `radial-gradient(circle at 50% 40%, ${preset.colors.join(', ')})`
+              : `linear-gradient(${preset.angle}deg, ${preset.colors.join(', ')})`;
+          const active = backgroundGradient.enabled && backgroundGradient.presetId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              title={preset.label}
+              onClick={() => {
+                onCommitHistory();
+                onUpdateBackgroundGradient({
+                  enabled: true,
+                  type: preset.type,
+                  angle: preset.angle,
+                  colors: [...preset.colors],
+                  presetId: preset.id,
+                });
+              }}
+              className={`group relative h-8 cursor-pointer overflow-hidden rounded-lg border transition-all ${
+                active
+                  ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/40'
+                  : 'border-black/10 hover:scale-[1.03] dark:border-white/15'
+              }`}
+              style={{ background: cssBg }}
+            >
+              <span className="sr-only">{preset.label}</span>
+              <span className="absolute inset-x-0 bottom-0 truncate bg-black/45 px-1 py-0.5 text-[8.5px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                {preset.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {backgroundGradient.enabled && (
+        <div className="space-y-2 border-t border-[#E5E7EB] pt-2 dark:border-[#1F2937]">
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                { id: 'linear', label: 'লিনিয়ার (Linear)' },
+                { id: 'radial', label: 'রেডিয়াল (Radial)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onUpdateBackgroundGradient({ type: opt.id, presetId: undefined });
+                }}
+                className={`${chipClass} ${
+                  backgroundGradient.type === opt.id
+                    ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                    : 'border-[#E5E7EB] bg-white text-[#0F172A] dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {backgroundGradient.type === 'linear' && (
+            <SliderControl
+              label="গ্রেডিয়েন্ট অ্যাঙ্গেল"
+              value={backgroundGradient.angle ?? 135}
+              min={0}
+              max={360}
+              suffix="°"
+              onCommit={onCommitHistory}
+              onChange={(angle) => onUpdateBackgroundGradient({ angle, presetId: undefined })}
+              onReset={() => onUpdateBackgroundGradient({ angle: 135 })}
+            />
+          )}
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <ColorSwatch
+              label="প্রথম রঙ"
+              value={gradColors[0]}
+              onCommit={onCommitHistory}
+              onChange={(col) => {
+                const next = [...gradColors];
+                next[0] = col;
+                onUpdateBackgroundGradient({ colors: next, presetId: undefined });
+              }}
+            />
+            <ColorSwatch
+              label="দ্বিতীয় রঙ"
+              value={gradColors[1]}
+              onCommit={onCommitHistory}
+              onChange={(col) => {
+                const next = [...gradColors];
+                next[1] = col;
+                onUpdateBackgroundGradient({ colors: next, presetId: undefined });
+              }}
+            />
+            {gradColors.length >= 3 && (
+              <ColorSwatch
+                label="তৃতীয় রঙ"
+                value={gradColors[2]}
+                onCommit={onCommitHistory}
+                onChange={(col) => {
+                  const next = [...gradColors];
+                  next[2] = col;
+                  onUpdateBackgroundGradient({ colors: next, presetId: undefined });
+                }}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onCommitHistory();
+                if (gradColors.length >= 3) {
+                  onUpdateBackgroundGradient({ colors: gradColors.slice(0, 2), presetId: undefined });
+                } else {
+                  onUpdateBackgroundGradient({
+                    colors: [...gradColors, palette.accent || '#f59e0b'],
+                    presetId: undefined,
+                  });
+                }
+              }}
+              className="flex cursor-pointer items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-[#4F46E5] hover:border-[#4F46E5] dark:border-[#334155] dark:bg-[#0B0F19] dark:text-indigo-300"
+            >
+              {gradColors.length >= 3 ? '− ৩য় রঙ সরান' : '+ ৩য় রঙ যোগ করুন'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-3.5 pb-6">
       {activeTab === 'text' && (
@@ -625,6 +848,40 @@ export function InspectorPanel(props: InspectorPanelProps) {
               placeholder="এখানে আপনার উক্তি বা শিরোনাম লিখুন..."
               className={`${inputClass} resize-y leading-relaxed`}
             />
+
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400">
+                হাইলাইট ধরন (ব্রাশ / রিবন / সাধারণ)
+              </span>
+              <div className="grid grid-cols-5 gap-1">
+                {(
+                  [
+                    { id: 'default', label: 'সাধারণ', swatch: highlightColor },
+                    { id: 'yellow-brush', label: 'হলুদ ব্রাশ', swatch: '#fde047' },
+                    { id: 'red-brush', label: 'লাল ব্রাশ', swatch: '#dc2626' },
+                    { id: 'black-brush', label: 'কালো ব্রাশ', swatch: '#111827' },
+                    { id: 'red-ribbon', label: 'রিবন', swatch: '#991b1b' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setHighlightMode(mode.id)}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-md border px-1 py-1 text-[10.5px] font-semibold transition-all ${
+                      highlightMode === mode.id
+                        ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'border-[#E5E7EB] bg-white text-[#475569] dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-300'
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                      style={{ backgroundColor: mode.swatch }}
+                    />
+                    <span className="truncate">{mode.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {headlineWords.length > 0 && (
               <div className="space-y-1.5">
@@ -659,7 +916,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
                             onRemoveHighlight(match.id);
                           } else {
                             const start = headline.indexOf(word);
-                            onAddHighlight(word, start >= 0 ? start : 0, start >= 0 ? start + word.length : word.length);
+                            onAddHighlight(
+                              word,
+                              start >= 0 ? start : 0,
+                              start >= 0 ? start + word.length : word.length,
+                              getHighlightStyleOptions(),
+                            );
                           }
                         }}
                         className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
@@ -683,6 +945,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
                     key={h.id}
                     className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11.5px] font-semibold text-[#4338CA] dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
                   >
+                    {(h.bgColor || h.textColor) && (
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-black/20"
+                        style={{ backgroundColor: h.bgColor || h.textColor }}
+                      />
+                    )}
                     <span>{h.text}</span>
                     <button
                       type="button"
@@ -1479,6 +1747,24 @@ export function InspectorPanel(props: InspectorPanelProps) {
               />
             </div>
 
+            {onResetAllTextPositions && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitHistory();
+                  onResetAllTextPositions();
+                }}
+                className={`${chipClass} flex w-full items-center justify-center gap-1.5 ${
+                  hasMovedAnyText
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300'
+                    : 'border-[#E5E7EB] bg-white text-[#64748B] hover:border-slate-300 dark:border-[#1F2937] dark:bg-[#111827] dark:text-slate-400'
+                }`}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>সব টেক্সটের অবস্থান রিসেট করুন</span>
+              </button>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -1792,6 +2078,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 </div>
               </>
             )}
+
+            {renderGradientControls()}
 
             <div className="pt-1">
               <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-bold text-[#0F172A] dark:text-slate-100">
@@ -2146,13 +2434,18 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <Palette className="h-3.5 w-3.5 text-[#4F46E5]" />
                 <span>কার্ড ব্যাকগ্রাউন্ড পরিবর্তন</span>
               </div>
-              {(backgroundImageSrc || backgroundColorOverride) && (
+              {(backgroundImageSrc || backgroundColorOverride || backgroundGradient.enabled) && (
                 <button
                   type="button"
                   onClick={() => {
                     onCommitHistory();
                     onClearBackgroundImage();
                     onChangeBackgroundColorOverride('');
+                    onUpdateBackgroundGradient({
+                      ...DEFAULT_BACKGROUND_GRADIENT,
+                      enabled: false,
+                      colors: [activeTemplate.palette.bgPrimary, activeTemplate.palette.bgSecondary],
+                    });
                   }}
                   className="cursor-pointer text-[11px] font-semibold text-rose-600 hover:underline dark:text-rose-400"
                 >
@@ -2191,6 +2484,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
               onCommit={onCommitHistory}
               onChange={onChangeBackgroundColorOverride}
             />
+
+            {renderGradientControls()}
           </div>
 
           <div className={sectionClass}>
@@ -2700,7 +2995,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                       {tpl.name}
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[10px] text-[#64748B] dark:text-slate-400">
-                      <span className="truncate">{tpl.category}</span>
+                      <span className="truncate">{getCategoryLabel(tpl.category)}</span>
                       <span className="shrink-0 font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                         {toBengaliNumber(downloadCounts[tpl.id] ?? 0)} ডাউনলোড
                       </span>

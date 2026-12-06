@@ -19,6 +19,7 @@ import {
   CARD_TEMPLATES,
   CATEGORY_LIST,
   DEFAULT_TEMPLATE,
+  getCategoryLabel,
   toBengaliNumber,
 } from '../data/templates';
 import type { CardTemplate, ViewMode } from '../types';
@@ -106,6 +107,7 @@ export function HomePage({
       return (
         t.name.toLowerCase().includes(q) ||
         t.category.toLowerCase().includes(q) ||
+        getCategoryLabel(t.category).toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
         (t.tags || []).some((tag) => tag.toLowerCase().includes(q))
       );
@@ -358,7 +360,7 @@ export function HomePage({
                       <div>
                         <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
                           <span className="truncate font-semibold text-[#4F46E5] dark:text-indigo-400">
-                            {tpl.category}
+                            {getCategoryLabel(tpl.category)}
                           </span>
                           <span className="inline-flex shrink-0 items-center gap-1 font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                             <Download className="h-3 w-3" />
