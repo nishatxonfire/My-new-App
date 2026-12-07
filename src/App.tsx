@@ -33,6 +33,7 @@ import {
   BUILTIN_FONTS,
   CARD_TEMPLATES,
   DEFAULT_BACKGROUND_GRADIENT,
+  DEFAULT_NEWS_PHOTO_SRC,
   DEFAULT_PHOTO_SRC,
   DEFAULT_WATERMARK_SETTINGS,
   SOCIAL_ICON_PRESETS,
@@ -40,8 +41,10 @@ import {
   createDefaultProjects,
   createSnapshotFromTemplate,
   deepCloneSnapshot,
+  getDefaultPhotoForCategory,
   getExportDimensions,
   getTemplateById,
+  isBuiltinDefaultPhotoSrc,
   toBengaliNumber,
 } from './data/templates';
 import { HomePage } from './pages/HomePage';
@@ -136,14 +139,18 @@ function sanitizeProjectName(name: string | undefined, fallback: string): string
     .replace(/NBR ফটোকার্ড/g, 'Nishat Studio');
 }
 
-function sanitizePhotoSrc(src: string | undefined): string {
+function sanitizePhotoSrc(src: string | undefined, fallback: string = DEFAULT_PHOTO_SRC): string {
+  if (!src) return fallback;
+  if (src === DEFAULT_PHOTO_SRC || src === DEFAULT_NEWS_PHOTO_SRC) {
+    return src;
+  }
   if (
-    !src ||
     src.includes('Noman_Hossain') ||
     src.includes('/assets/aistudio/') ||
-    src === '/assets/default-portrait.jpg'
+    src === '/assets/default-portrait.jpg' ||
+    src === '/assets/default-portrait.png'
   ) {
-    return DEFAULT_PHOTO_SRC;
+    return fallback;
   }
   return src;
 }
@@ -173,14 +180,16 @@ function normalizeSnapshot(
     customTemplates,
   );
   const base = createSnapshotFromTemplate(tpl);
+  const categoryDefaultPhoto = tpl.defaultPhotoSrc || getDefaultPhotoForCategory(tpl.category);
 
   if (!raw || isLegacyArc) {
     return deepCloneSnapshot({
       ...base,
-      photoSrc: sanitizePhotoSrc(raw?.photoSrc),
+      photoSrc: sanitizePhotoSrc(raw?.photoSrc, categoryDefaultPhoto),
     });
   }
 
+  const rawQs: Partial<CardSnapshot['quoteSettings']> = raw.quoteSettings || {};
   return deepCloneSnapshot({
     ...base,
     ...raw,
@@ -188,11 +197,22 @@ function normalizeSnapshot(
     projectName: sanitizeProjectName(raw.projectName, base.projectName),
     websiteUrl: sanitizeWebsiteUrl(raw.websiteUrl, base.websiteUrl),
     palette: { ...base.palette, ...(raw.palette || {}) },
-    quoteSettings: { ...base.quoteSettings, ...(raw.quoteSettings || {}) },
+    quoteSettings: {
+      ...base.quoteSettings,
+      ...rawQs,
+      authorName: rawQs.authorName ?? base.quoteSettings.authorName,
+      authorTitle: rawQs.authorTitle ?? base.quoteSettings.authorTitle,
+      sourceText: rawQs.sourceText ?? base.quoteSettings.sourceText,
+      badgeText: rawQs.badgeText ?? base.quoteSettings.badgeText,
+      ratingText: rawQs.ratingText ?? base.quoteSettings.ratingText,
+      questionText: rawQs.questionText ?? base.quoteSettings.questionText,
+      questionAuthor: rawQs.questionAuthor ?? base.quoteSettings.questionAuthor,
+      questionMeta: rawQs.questionMeta ?? base.quoteSettings.questionMeta,
+    },
     subheading: { ...base.subheading, ...(raw.subheading || {}) },
     logoSettings: { ...base.logoSettings, ...(raw.logoSettings || {}) },
     watermark: { ...DEFAULT_WATERMARK_SETTINGS, ...(raw.watermark || {}) },
-    photoSrc: sanitizePhotoSrc(raw.photoSrc),
+    photoSrc: sanitizePhotoSrc(raw.photoSrc, categoryDefaultPhoto),
     photoRotation: typeof raw.photoRotation === 'number' ? raw.photoRotation : 0,
     photoCrop: raw.photoCrop ?? null,
     photoBrightness: typeof raw.photoBrightness === 'number' ? raw.photoBrightness : 100,
@@ -1301,8 +1321,10 @@ export default function App() {
             x: 0,
             y: 0,
           },
-          // Keep user's selected photo file, but isolate position/zoom/crop per template:
-          photoSrc: prev.photoSrc || DEFAULT_PHOTO_SRC,
+          // Keep user's uploaded photo file, or swap to the new template's category default photo:
+          photoSrc: isBuiltinDefaultPhotoSrc(prev.photoSrc)
+            ? tpl.defaultPhotoSrc || getDefaultPhotoForCategory(tpl.category)
+            : prev.photoSrc,
           photoOriginalSrc: prev.photoOriginalSrc,
           photoDeleted: prev.photoDeleted,
           photoZoom: restoredTransform.photoZoom,

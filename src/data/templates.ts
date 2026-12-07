@@ -18,7 +18,34 @@ import { CATEGORY_LIST, buildGeneratedCatalog, getCategoryLabel, normalizeTempla
 
 export { CATEGORY_LIST, getCategoryLabel, normalizeTemplateCategory };
 
-export const DEFAULT_PHOTO_SRC = '/assets/default-portrait.png';
+export const DEFAULT_NEWS_PHOTO_SRC =
+  '/assets/aistudio/2cba521a49a22abd5786b3007f67ced1_56267d13.jpg';
+export const DEFAULT_PHOTO_SRC =
+  '/assets/aistudio/1000085793_1f57dd87.png';
+
+const NEWS_DEFAULT_PHOTO_CATEGORIES = new Set([
+  'Breaking News',
+  'Reporter',
+  'National News',
+  'International News',
+]);
+
+export function getDefaultPhotoForCategory(category: string): string {
+  const normalized = normalizeTemplateCategory(category);
+  return NEWS_DEFAULT_PHOTO_CATEGORIES.has(normalized)
+    ? DEFAULT_NEWS_PHOTO_SRC
+    : DEFAULT_PHOTO_SRC;
+}
+
+export function isBuiltinDefaultPhotoSrc(src: string | undefined): boolean {
+  return (
+    !src ||
+    src === DEFAULT_PHOTO_SRC ||
+    src === DEFAULT_NEWS_PHOTO_SRC ||
+    src === '/assets/default-portrait.png' ||
+    src === '/assets/default-portrait.jpg'
+  );
+}
 
 export const EXPORT_RESOLUTION_PRESETS: Array<{
   id: ExportResolution;
@@ -3571,19 +3598,26 @@ const NEW_RAW_IDS = new Set([
 const BASE_ORDERED_TEMPLATES: CardTemplate[] = [
   ...TEMPLATE_ORDER.map((id) => RAW_TEMPLATES.find((t) => t.id === id)).filter((t): t is CardTemplate => !!t),
   ...RAW_TEMPLATES.filter((t) => !TEMPLATE_ORDER.includes(t.id)),
-].map((tpl, idx) => ({
-  ...tpl,
-  category: normalizeTemplateCategory(tpl.category),
-  isPopular: POPULAR_RAW_IDS.has(tpl.id) || idx < 8,
-  isNew: NEW_RAW_IDS.has(tpl.id),
-  popularityScore: (POPULAR_RAW_IDS.has(tpl.id) ? 95 : 70) + Math.max(0, 25 - idx),
-  createdAt: Date.UTC(2026, 2, 20) - idx * 3_600_000,
-  tags: [tpl.category, normalizeTemplateCategory(tpl.category), getCategoryLabel(tpl.category), tpl.kickerText].filter(Boolean),
-}));
+].map((tpl, idx) => {
+  const normalizedCategory = normalizeTemplateCategory(tpl.category);
+  return {
+    ...tpl,
+    category: normalizedCategory,
+    defaultPhotoSrc: getDefaultPhotoForCategory(normalizedCategory),
+    isPopular: POPULAR_RAW_IDS.has(tpl.id) || idx < 8,
+    isNew: NEW_RAW_IDS.has(tpl.id),
+    popularityScore: (POPULAR_RAW_IDS.has(tpl.id) ? 95 : 70) + Math.max(0, 25 - idx),
+    createdAt: Date.UTC(2026, 2, 20) - idx * 3_600_000,
+    tags: [tpl.category, normalizedCategory, getCategoryLabel(normalizedCategory), tpl.kickerText].filter(Boolean),
+  };
+});
 
 export const CARD_TEMPLATES: CardTemplate[] = [
   ...BASE_ORDERED_TEMPLATES,
-  ...buildGeneratedCatalog(RAW_TEMPLATES),
+  ...buildGeneratedCatalog(RAW_TEMPLATES).map((tpl) => ({
+    ...tpl,
+    defaultPhotoSrc: getDefaultPhotoForCategory(tpl.category),
+  })),
 ];
 
 export const DEFAULT_TEMPLATE = CARD_TEMPLATES[0];
@@ -3597,13 +3631,21 @@ export function getTemplateById(id: string, customTemplates: CardTemplate[] = []
 }
 
 export function buildQuoteSettings(template: CardTemplate): QuoteSettings {
+  const overrides = template.defaultQuoteSettings || {};
   return {
     ...DEFAULT_QUOTE_SETTINGS,
-    badgeText: template.kickerText || '',
     quoteMarkColor: template.palette.accent,
     photoRimColor: template.palette.accent,
     authorNameColor: template.defaultTextColor,
-    ...(template.defaultQuoteSettings || {}),
+    ...overrides,
+    authorName: overrides.authorName ?? DEFAULT_QUOTE_SETTINGS.authorName,
+    authorTitle: overrides.authorTitle ?? DEFAULT_QUOTE_SETTINGS.authorTitle,
+    sourceText: overrides.sourceText ?? DEFAULT_QUOTE_SETTINGS.sourceText,
+    badgeText: overrides.badgeText ?? template.kickerText ?? '',
+    ratingText: overrides.ratingText ?? DEFAULT_QUOTE_SETTINGS.ratingText,
+    questionText: overrides.questionText ?? DEFAULT_QUOTE_SETTINGS.questionText,
+    questionAuthor: overrides.questionAuthor ?? DEFAULT_QUOTE_SETTINGS.questionAuthor,
+    questionMeta: overrides.questionMeta ?? DEFAULT_QUOTE_SETTINGS.questionMeta,
   };
 }
 
@@ -3717,7 +3759,7 @@ export function createSnapshotFromTemplate(
     headlineItalic: undefined,
     headlineStrokeWidth: 0,
     headlineStrokeColor: '#000000',
-    photoSrc: template.defaultPhotoSrc || DEFAULT_PHOTO_SRC,
+    photoSrc: template.defaultPhotoSrc || getDefaultPhotoForCategory(template.category),
     photoDeleted: false,
     photoZoom: 1,
     photoPanX: 0,

@@ -2315,7 +2315,7 @@ export function buildGeneratedCatalog(rawTemplates: CardTemplate[]): CardTemplat
           defaultQuoteSettings: {
             ...(base.defaultQuoteSettings || {}),
             badgeText: seed.kicker,
-            sourceText: isTikTokCategory ? '' : base.defaultQuoteSettings?.sourceText,
+            sourceText: isTikTokCategory ? '' : (base.defaultQuoteSettings?.sourceText ?? ''),
             quoteMarkColor: pPreset.palette.accent,
             photoRimColor: pPreset.palette.accent,
             photoStyle: isDarkMoodyTikTok ? 'rim-glow' : styleType === 'tiktok-torn-paper-sad' ? 'grayscale' : 'original',

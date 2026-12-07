@@ -1922,11 +1922,11 @@ function drawTemplateFrame(
   const H = template.canvasHeight;
   const quoteScale = Math.max(0.5, Math.min(1.6, (qs.quoteMarkSizePercent || 100) / 100));
   const showQuotes = qs.showQuoteMarks && qs.quoteMarkStyle !== 'none';
-  const trimmedUrl = websiteUrl.trim();
-  const categoryLabel = kickerText.trim();
-  const trimmedDate = dateText.trim();
-  const trimmedCta = footerCtaText.trim();
-  const trimmedSource = qs.sourceText.trim();
+  const trimmedUrl = (websiteUrl ?? '').trim();
+  const categoryLabel = (kickerText ?? '').trim();
+  const trimmedDate = (dateText ?? '').trim();
+  const trimmedCta = (footerCtaText ?? '').trim();
+  const trimmedSource = (qs.sourceText ?? '').trim();
   const shouldDrawPhoto = drawPhotoWithFrame && !photoDeleted;
   const hideAuthor = Boolean(textOpts?.hideAuthor);
   const authorOffsetX = textOpts?.authorOffsetX ?? 0;

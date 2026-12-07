@@ -3,6 +3,50 @@ import { createSnapshotFromTemplate, DEFAULT_PHOTO_SRC } from '../data/templates
 import type { CardSnapshot, CardTemplate } from '../types';
 import { renderTemplateThumbnail } from '../utils/canvasRenderer';
 
+const sharedImageCache = new Map<string, HTMLImageElement>();
+const pendingImageListeners = new Map<string, Set<(img: HTMLImageElement | null) => void>>();
+
+function subscribeSharedImage(
+  src: string,
+  onResolve: (img: HTMLImageElement | null) => void,
+): () => void {
+  const cached = sharedImageCache.get(src);
+  if (cached) {
+    onResolve(cached);
+    return () => {};
+  }
+
+  let listeners = pendingImageListeners.get(src);
+  const shouldStart = !listeners;
+  if (!listeners) {
+    listeners = new Set();
+    pendingImageListeners.set(src, listeners);
+  }
+  listeners.add(onResolve);
+
+  if (shouldStart) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      sharedImageCache.set(src, img);
+      const current = pendingImageListeners.get(src);
+      pendingImageListeners.delete(src);
+      current?.forEach((cb) => cb(img));
+    };
+    img.onerror = () => {
+      const current = pendingImageListeners.get(src);
+      pendingImageListeners.delete(src);
+      current?.forEach((cb) => cb(null));
+    };
+    img.src = src;
+  }
+
+  return () => {
+    const current = pendingImageListeners.get(src);
+    current?.delete(onResolve);
+  };
+}
+
 interface TemplatePreviewCanvasProps {
   template: CardTemplate;
   snapshot?: CardSnapshot;
@@ -68,18 +112,15 @@ export function TemplatePreviewCanvas({
     }
 
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (!cancelled) setCustomPhotoImg(img);
-    };
-    img.onerror = () => {
-      if (!cancelled) setCustomPhotoImg(null);
-    };
-    img.src = effectiveSnapshot.photoSrc;
+    const unsubscribe = subscribeSharedImage(effectiveSnapshot.photoSrc, (img) => {
+      if (!cancelled) {
+        setCustomPhotoImg(img);
+      }
+    });
 
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [needsCustomLoad, effectiveSnapshot.photoSrc]);
 
@@ -90,17 +131,14 @@ export function TemplatePreviewCanvas({
       return;
     }
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (!cancelled) setCustomBgImg(img);
-    };
-    img.onerror = () => {
-      if (!cancelled) setCustomBgImg(null);
-    };
-    img.src = bgSrc;
+    const unsubscribe = subscribeSharedImage(bgSrc, (img) => {
+      if (!cancelled) {
+        setCustomBgImg(img);
+      }
+    });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [isVisible, bgSrc]);
 
@@ -111,8 +149,13 @@ export function TemplatePreviewCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const frameId = window.requestAnimationFrame(() => {
-      renderTemplateThumbnail(canvas, template, effectiveSnapshot, resolvedPhoto, maxEdge, customBgImg);
-      setRendered(true);
+      try {
+        renderTemplateThumbnail(canvas, template, effectiveSnapshot, resolvedPhoto, maxEdge, customBgImg);
+      } catch (err) {
+        console.error('Failed to render template thumbnail:', template.id, err);
+      } finally {
+        setRendered(true);
+      }
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [isVisible, template, effectiveSnapshot, resolvedPhoto, maxEdge, customBgImg]);
